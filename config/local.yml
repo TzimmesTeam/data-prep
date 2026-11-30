@@ -30,3 +30,13 @@ control_plane:
   timeout: 10s
   max_attempts: 3
   retry_delay: 1s
+
+prep:
+  workers: 0
+  chunk_size_mb: 4
+  compression: "none"
+  download_part_size_mb: 8
+  download_concurrency: 8
+  upload_part_size_mb: 16
+  upload_concurrency: 4
+  log_samples: 10

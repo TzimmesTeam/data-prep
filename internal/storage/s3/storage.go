@@ -51,11 +51,13 @@ type Config struct {
 	SecretAccessKey string
 	UsePathStyle    bool
 	Buckets         []string
+	Transfer        Transfer
 }
 
 type Storage struct {
-	client  *awss3.Client
-	buckets []string
+	client   *awss3.Client
+	buckets  []string
+	transfer Transfer
 }
 
 func New(ctx context.Context, cfg *Config) (*Storage, error) {
@@ -78,7 +80,7 @@ func New(ctx context.Context, cfg *Config) (*Storage, error) {
 			options.BaseEndpoint = aws.String(cfg.Endpoint)
 		}
 	})
-	return &Storage{client: client, buckets: cfg.Buckets}, nil
+	return &Storage{client: client, buckets: cfg.Buckets, transfer: cfg.Transfer.withDefaults()}, nil
 }
 
 func (s *Storage) CheckConfiguredBuckets(ctx context.Context) error {
@@ -126,32 +128,25 @@ func (s *Storage) HeadSource(ctx context.Context, uri URI) (models.Source, error
 }
 
 func (s *Storage) OpenSource(ctx context.Context, uri URI, source models.Source) (io.ReadCloser, error) {
-	getInput := &awss3.GetObjectInput{
-		Bucket: aws.String(uri.Bucket),
-		Key:    aws.String(uri.Key),
+	if source.SizeBytes > s.transfer.DownloadPartSize && s.transfer.DownloadConcurrency > 1 {
+		return s.openRanges(ctx, uri, source), nil
 	}
-	if source.VersionID != "" {
-		getInput.VersionId = aws.String(source.VersionID)
-	} else {
-		getInput.IfMatch = aws.String(source.ETag)
-	}
-	output, err := s.client.GetObject(ctx, getInput)
+	output, err := s.client.GetObject(ctx, s.getInput(uri, source))
 	if err != nil {
 		return nil, fmt.Errorf("get source %s: %w", uri.String(), err)
 	}
 	return output.Body, nil
 }
 
-func (s *Storage) Put(ctx context.Context, uri URI, body io.Reader, size int64, contentType string) error {
-	_, err := s.client.PutObject(ctx, &awss3.PutObjectInput{
-		Bucket:        aws.String(uri.Bucket),
-		Key:           aws.String(uri.Key),
-		Body:          body,
-		ContentLength: aws.Int64(size),
-		ContentType:   aws.String(contentType),
-	})
-	if err != nil {
-		return fmt.Errorf("put object %s: %w", uri.String(), err)
+func (s *Storage) getInput(uri URI, source models.Source) *awss3.GetObjectInput {
+	input := &awss3.GetObjectInput{
+		Bucket: aws.String(uri.Bucket),
+		Key:    aws.String(uri.Key),
 	}
-	return nil
+	if source.VersionID != "" {
+		input.VersionId = aws.String(source.VersionID)
+	} else {
+		input.IfMatch = aws.String(source.ETag)
+	}
+	return input
 }

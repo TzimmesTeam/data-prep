@@ -18,6 +18,20 @@ type Config struct {
 	S3             S3            `yaml:"s3"`
 	SQS            SQS           `yaml:"sqs"`
 	ControlPlane   ControlPlane  `yaml:"control_plane"`
+	Prep           Prep          `yaml:"prep"`
+}
+
+type Prep struct {
+	Workers int `yaml:"workers" env:"PREP_WORKERS"`
+
+	ChunkSizeMB int `yaml:"chunk_size_mb" env-default:"4"`
+
+	Compression         string `yaml:"compression" env-default:"none"`
+	DownloadPartSizeMB  int    `yaml:"download_part_size_mb" env-default:"8"`
+	DownloadConcurrency int    `yaml:"download_concurrency" env-default:"8"`
+	UploadPartSizeMB    int    `yaml:"upload_part_size_mb" env-default:"16"`
+	UploadConcurrency   int    `yaml:"upload_concurrency" env-default:"4"`
+	LogSamples          int    `yaml:"log_samples" env-default:"10"`
 }
 
 type HTTP struct {
@@ -79,6 +93,7 @@ func (c *Config) Validate() error {
 		c.validateS3,
 		c.validateSQS,
 		c.validateControlPlane,
+		c.validatePrep,
 	}
 	for _, validate := range validators {
 		if err := validate(); err != nil {
@@ -124,6 +139,23 @@ func (c *Config) validateControlPlane() error {
 		return fmt.Errorf("invalid control plane client config")
 	}
 	return nil
+}
+
+func (c *Config) validatePrep() error {
+	p := c.Prep
+	if p.Workers < 0 || p.ChunkSizeMB < 0 || p.DownloadPartSizeMB < 0 || p.DownloadConcurrency < 0 ||
+		p.UploadConcurrency < 0 || p.LogSamples < 0 {
+		return fmt.Errorf("prep settings must not be negative")
+	}
+	if p.UploadPartSizeMB != 0 && p.UploadPartSizeMB < 5 {
+		return fmt.Errorf("prep upload_part_size_mb must be at least 5 (S3 minimum part size)")
+	}
+	switch p.Compression {
+	case "", "none", "zstd":
+		return nil
+	default:
+		return fmt.Errorf("unsupported prep compression %q", p.Compression)
+	}
 }
 
 func fetchConfigPath() string {
