@@ -135,7 +135,7 @@ func (r *prepRun) execute(ctx context.Context, sequential bool) (models.Stats, p
 	output := bufio.NewWriterSize(upload, outputBufferSize)
 	sink, err := newParquetSink(output, s.opts, s.log)
 	if err != nil {
-		upload.abort(err)
+		_ = upload.abort(err)
 		return models.Stats{}, prepparser.Summary{}, err
 	}
 	defer sink.cleanup()
@@ -152,7 +152,7 @@ func (r *prepRun) execute(ctx context.Context, sequential bool) (models.Stats, p
 		err = fmt.Errorf("parse %s: %w", r.format, err)
 	}
 	if err != nil {
-		upload.abort(err)
+		_ = upload.abort(err)
 		return sink.stats, summary, err
 	}
 	if sink.stats.DealsRejected > 0 {
@@ -208,8 +208,8 @@ func (u *upload) finish() error {
 	return err
 }
 
-func (u *upload) abort(cause error) {
+func (u *upload) abort(cause error) error {
 	_ = u.pw.CloseWithError(cause)
 	u.cancel()
-	<-u.done
+	return <-u.done
 }
