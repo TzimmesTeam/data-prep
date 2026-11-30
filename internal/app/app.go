@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"runtime"
 
 	httpapp "github.com/TzimmesTeam/data-prep/internal/app/http"
 	"github.com/TzimmesTeam/data-prep/internal/client/controlplane"
@@ -31,6 +32,12 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		SecretAccessKey: cfg.S3.SecretAccessKey,
 		UsePathStyle:    cfg.S3.UsePathStyle,
 		Buckets:         []string{cfg.S3.RawBucket, cfg.S3.CuratedBucket, cfg.S3.QuarantineBucket},
+		Transfer: s3storage.Transfer{
+			DownloadPartSize:    int64(cfg.Prep.DownloadPartSizeMB) << 20,
+			DownloadConcurrency: cfg.Prep.DownloadConcurrency,
+			UploadPartSize:      int64(cfg.Prep.UploadPartSizeMB) << 20,
+			UploadConcurrency:   cfg.Prep.UploadConcurrency,
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -39,9 +46,24 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		return nil, checkErr
 	}
 
-	svc := prepservice.New(store, prephandler.NewParser(log), prepservice.Buckets{
+	parser := prephandler.NewParser(log, prephandler.Options{
+		Workers:     cfg.Prep.Workers,
+		ChunkSize:   cfg.Prep.ChunkSizeMB << 20,
+		WarnSamples: cfg.Prep.LogSamples,
+	})
+	log.Info("prep configured",
+		"workers", parser.Workers(),
+		"gomaxprocs", runtime.GOMAXPROCS(0),
+		"num_cpu", runtime.NumCPU(),
+		"chunk_size_mb", cfg.Prep.ChunkSizeMB,
+		"compression", cfg.Prep.Compression,
+	)
+	svc := prepservice.New(store, parser, prepservice.Buckets{
 		Curated:    cfg.S3.CuratedBucket,
 		Quarantine: cfg.S3.QuarantineBucket,
+	}, prepservice.Options{
+		Compression:   cfg.Prep.Compression,
+		RejectSamples: cfg.Prep.LogSamples,
 	}, log)
 	notifier := controlplane.New(controlplane.Config{
 		URL:         cfg.ControlPlane.URL,

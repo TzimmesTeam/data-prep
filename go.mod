@@ -1,6 +1,6 @@
 module github.com/TzimmesTeam/data-prep
 
-go 1.24.9
+go 1.25.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.48.0

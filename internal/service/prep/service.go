@@ -1,7 +1,9 @@
 package prep
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,22 +22,34 @@ type Buckets struct {
 type ObjectStore interface {
 	HeadSource(context.Context, s3storage.URI) (models.Source, error)
 	OpenSource(context.Context, s3storage.URI, models.Source) (io.ReadCloser, error)
-	Put(context.Context, s3storage.URI, io.Reader, int64, string) error
+
+	Upload(context.Context, s3storage.URI, io.Reader, string) error
 }
 
 type Parser interface {
-	Parse(io.Reader, models.SourceFormat, prepparser.Sink) error
+	Parse(context.Context, prepparser.Input, prepparser.Sink) (prepparser.Summary, error)
 }
+
+type Options struct {
+	Compression string
+
+	RejectSamples int
+}
+
+const parquetContentType = "application/vnd.apache.parquet"
+
+const outputBufferSize = 1 << 20
 
 type Service struct {
 	store   ObjectStore
 	parser  Parser
 	buckets Buckets
+	opts    Options
 	log     *slog.Logger
 }
 
-func New(store ObjectStore, parser Parser, buckets Buckets, log *slog.Logger) *Service {
-	return &Service{store: store, parser: parser, buckets: buckets, log: log}
+func New(store ObjectStore, parser Parser, buckets Buckets, opts Options, log *slog.Logger) *Service {
+	return &Service{store: store, parser: parser, buckets: buckets, opts: opts, log: log}
 }
 
 func completeDelivery(delivery *models.Delivery) bool {
@@ -59,30 +73,6 @@ func (s *Service) Prep(ctx context.Context, delivery *models.Delivery) (models.P
 		return result, err
 	}
 	result.Source = source
-	body, err := s.store.OpenSource(ctx, sourceURI, source)
-	if err != nil {
-		return result, err
-	}
-
-	sink, err := newParquetSink(s.log)
-	if err != nil {
-		_ = body.Close()
-		return result, err
-	}
-	defer sink.cleanup()
-
-	parseErr := s.parser.Parse(body, format, sink)
-	closeErr := body.Close()
-	if parseErr != nil {
-		return result, fmt.Errorf("parse %s: %w", format, parseErr)
-	}
-	if closeErr != nil {
-		return result, closeErr
-	}
-	if err := sink.closeWriters(); err != nil {
-		return result, err
-	}
-	result.Stats = sink.stats
 
 	key := path.Join(
 		"source="+delivery.Source,
@@ -90,26 +80,136 @@ func (s *Service) Prep(ctx context.Context, delivery *models.Delivery) (models.P
 		"snapshot_id="+delivery.SnapshotID,
 		"deals.parquet",
 	)
-	curatedURI := s3storage.URI{Bucket: s.buckets.Curated, Key: key}
-	if err := sink.upload(ctx, s.store, sink.dealsFile, curatedURI); err != nil {
+	run := prepRun{
+		service:    s,
+		sourceURI:  sourceURI,
+		source:     source,
+		format:     format,
+		curated:    s3storage.URI{Bucket: s.buckets.Curated, Key: key},
+		quarantine: s3storage.URI{Bucket: s.buckets.Quarantine, Key: key},
+	}
+	stats, summary, err := run.execute(ctx, false)
+	if errors.Is(err, prepparser.ErrQuotedCSV) {
+		s.log.InfoContext(ctx, "CSV contains quotes, reparsing sequentially", "snapshot_id", delivery.SnapshotID)
+		stats, summary, err = run.execute(ctx, true)
+	}
+	if err != nil {
 		return result, err
 	}
-	result.CuratedURI = curatedURI.String()
-	if sink.stats.DealsRejected > 0 {
-		quarantineURI := s3storage.URI{Bucket: s.buckets.Quarantine, Key: key}
-		if err := sink.upload(ctx, s.store, sink.rejectedFile, quarantineURI); err != nil {
-			return result, err
-		}
-		result.QuarantineURI = quarantineURI.String()
+	result.Stats = stats
+	result.CuratedURI = run.curated.String()
+	if stats.DealsRejected > 0 {
+		result.QuarantineURI = run.quarantine.String()
 	}
 
 	s.log.InfoContext(ctx, "prep completed",
 		"snapshot_id", delivery.SnapshotID,
 		"source_format", format.String(),
 		"source_revision", source.Revision,
-		"deals_in", sink.stats.DealsIn,
-		"deals_ok", sink.stats.DealsOK,
-		"deals_rejected", sink.stats.DealsRejected,
+		"deals_in", stats.DealsIn,
+		"deals_ok", stats.DealsOK,
+		"deals_rejected", stats.DealsRejected,
+		"warnings", summary.Warnings,
 	)
 	return result, nil
+}
+
+type prepRun struct {
+	service    *Service
+	sourceURI  s3storage.URI
+	source     models.Source
+	format     models.SourceFormat
+	curated    s3storage.URI
+	quarantine s3storage.URI
+}
+
+func (r *prepRun) execute(ctx context.Context, sequential bool) (models.Stats, prepparser.Summary, error) {
+	s := r.service
+	body, err := s.store.OpenSource(ctx, r.sourceURI, r.source)
+	if err != nil {
+		return models.Stats{}, prepparser.Summary{}, err
+	}
+	defer func() { _ = body.Close() }()
+
+	upload := startUpload(ctx, s.store, r.curated)
+	output := bufio.NewWriterSize(upload, outputBufferSize)
+	sink, err := newParquetSink(output, s.opts, s.log)
+	if err != nil {
+		upload.abort(err)
+		return models.Stats{}, prepparser.Summary{}, err
+	}
+	defer sink.cleanup()
+
+	summary, err := s.parser.Parse(ctx, prepparser.Input{
+		Body:       body,
+		Format:     r.format,
+		SizeHint:   r.source.SizeBytes,
+		Sequential: sequential,
+	}, sink)
+	if err == nil {
+		err = r.finishCurated(sink, output, upload)
+	} else {
+		err = fmt.Errorf("parse %s: %w", r.format, err)
+	}
+	if err != nil {
+		upload.abort(err)
+		return sink.stats, summary, err
+	}
+	if sink.stats.DealsRejected > 0 {
+		if err := r.uploadQuarantine(ctx, sink); err != nil {
+			return sink.stats, summary, err
+		}
+	}
+	return sink.stats, summary, nil
+}
+
+func (r *prepRun) finishCurated(sink *parquetSink, output *bufio.Writer, upload *upload) error {
+	if err := sink.closeDeals(); err != nil {
+		return err
+	}
+	if err := output.Flush(); err != nil {
+		return fmt.Errorf("write curated Parquet: %w", err)
+	}
+	return upload.finish()
+}
+
+func (r *prepRun) uploadQuarantine(ctx context.Context, sink *parquetSink) error {
+	if err := sink.closeRejects(); err != nil {
+		return err
+	}
+	return r.service.store.Upload(ctx, r.quarantine, sink.rejectedFile, parquetContentType)
+}
+
+type upload struct {
+	pw     *io.PipeWriter
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func startUpload(ctx context.Context, store ObjectStore, uri s3storage.URI) *upload {
+	pr, pw := io.Pipe()
+	ctx, cancel := context.WithCancel(ctx)
+	u := &upload{pw: pw, cancel: cancel, done: make(chan error, 1)}
+	go func() {
+		err := store.Upload(ctx, uri, pr, parquetContentType)
+
+		_ = pr.CloseWithError(errors.Join(err, io.ErrClosedPipe))
+		u.done <- err
+	}()
+	return u
+}
+
+func (u *upload) Write(p []byte) (int, error) { return u.pw.Write(p) }
+
+func (u *upload) finish() error {
+	_ = u.pw.Close()
+	err := <-u.done
+	u.cancel()
+	return err
+}
+
+func (u *upload) abort(cause error) {
+	_ = u.pw.CloseWithError(cause)
+	u.cancel()
+	<-u.done
 }
