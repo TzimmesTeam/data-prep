@@ -4,8 +4,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
@@ -64,7 +64,6 @@ type SQS struct {
 
 type ControlPlane struct {
 	GRPCAddress string        `yaml:"grpc_address" env:"CONTROL_PLANE_GRPC_ADDRESS"`
-	URL         string        `yaml:"url" env:"CONTROL_PLANE_URL"`
 	Timeout     time.Duration `yaml:"timeout"`
 	MaxAttempts int           `yaml:"max_attempts"`
 	RetryDelay  time.Duration `yaml:"retry_delay"`
@@ -134,8 +133,8 @@ func (c *Config) validateSQS() error {
 }
 
 func (c *Config) validateControlPlane() error {
-	if _, err := url.ParseRequestURI(c.ControlPlane.URL); c.ControlPlane.GRPCAddress == "" && err != nil {
-		return fmt.Errorf("invalid control plane URL: %w", err)
+	if strings.TrimSpace(c.ControlPlane.GRPCAddress) == "" {
+		return fmt.Errorf("control plane gRPC address is required")
 	}
 	if c.ControlPlane.Timeout <= 0 || c.ControlPlane.MaxAttempts <= 0 || c.ControlPlane.RetryDelay <= 0 {
 		return fmt.Errorf("invalid control plane client config")

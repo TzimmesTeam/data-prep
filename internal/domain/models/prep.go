@@ -44,10 +44,10 @@ type ObjectRevision struct {
 }
 
 type Callback struct {
-	Empty           bool   `json:"empty_snapshot,omitempty"`
-	ReportDate      string `json:"report_dttm,omitempty"`
-	SnapshotID      string `json:"snapshot_id"`
-	PreparedURI     string `json:"prepared_uri"`
-	SourceVersionID string `json:"source_version_id,omitempty"`
-	SourceETag      string `json:"source_etag,omitempty"`
+	Empty           bool
+	ReportDate      string
+	SnapshotID      string
+	PreparedURI     string
+	SourceVersionID string
+	SourceETag      string
 }

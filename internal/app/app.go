@@ -69,7 +69,6 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 	}, log)
 	notifier, err := controlplane.New(controlplane.Config{
 		GRPCAddress: cfg.ControlPlane.GRPCAddress,
-		URL:         cfg.ControlPlane.URL,
 		Timeout:     cfg.ControlPlane.Timeout,
 		MaxAttempts: cfg.ControlPlane.MaxAttempts,
 		RetryDelay:  cfg.ControlPlane.RetryDelay,

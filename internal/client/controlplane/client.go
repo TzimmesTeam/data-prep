@@ -1,13 +1,9 @@
 package controlplane
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -21,52 +17,37 @@ import (
 
 type Config struct {
 	GRPCAddress string
-	URL         string
 	Timeout     time.Duration
 	MaxAttempts int
 	RetryDelay  time.Duration
 }
 
 type Client struct {
-	conn   *grpc.ClientConn
-	cfg    Config
-	client *http.Client
+	conn *grpc.ClientConn
+	cfg  Config
 }
 
 func New(cfg Config) (*Client, error) {
-	c := &Client{cfg: cfg, client: &http.Client{Timeout: cfg.Timeout}}
-	if cfg.GRPCAddress != "" {
-		conn, err := grpc.NewClient(cfg.GRPCAddress, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
-		if err != nil {
-			return nil, err
-		}
-		c.conn = conn
+	if strings.TrimSpace(cfg.GRPCAddress) == "" {
+		return nil, fmt.Errorf("missing control plane gRPC address")
 	}
-	return c, nil
+	conn, err := grpc.NewClient(cfg.GRPCAddress, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+	if err != nil {
+		return nil, err
+	}
+	return &Client{cfg: cfg, conn: conn}, nil
 }
 
-func (c *Client) Close() error {
-	if c.conn != nil {
-		return c.conn.Close()
-	}
-	return nil
-}
+func (c *Client) Close() error { return c.conn.Close() }
 
 func (c *Client) Notify(ctx context.Context, callback *models.Callback) error {
-	if c.conn != nil {
-		req := &pb.NotifyPreparedRequest{SnapshotId: callback.SnapshotID, PreparedUri: callback.PreparedURI,
-			ReportDttm: callback.ReportDate, SourceVersionId: callback.SourceVersionID, SourceEtag: callback.SourceETag, EmptySnapshot: callback.Empty}
-		rpc := pb.NewSnapshotServiceClient(c.conn)
-		return c.retry(ctx, func(ctx context.Context) error {
-			_, err := rpc.NotifyPrepared(ctx, req)
-			return err
-		})
-	}
-	body, err := json.Marshal(callback)
-	if err != nil {
-		return fmt.Errorf("encode callback: %w", err)
-	}
-	return c.retry(ctx, func(ctx context.Context) error { return c.send(ctx, body) })
+	req := &pb.NotifyPreparedRequest{SnapshotId: callback.SnapshotID, PreparedUri: callback.PreparedURI,
+		ReportDttm: callback.ReportDate, SourceVersionId: callback.SourceVersionID, SourceEtag: callback.SourceETag, EmptySnapshot: callback.Empty}
+	rpc := pb.NewSnapshotServiceClient(c.conn)
+	return c.retry(ctx, func(ctx context.Context) error {
+		_, err := rpc.NotifyPrepared(ctx, req)
+		return err
+	})
 }
 
 func (c *Client) retry(ctx context.Context, send func(context.Context) error) error {
@@ -92,44 +73,11 @@ func (c *Client) retry(ctx context.Context, send func(context.Context) error) er
 	return lastErr
 }
 
-func (c *Client) send(ctx context.Context, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create callback request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	response, err := c.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = response.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-	if response.StatusCode >= 200 && response.StatusCode < 300 {
-		return nil
-	}
-	return &statusError{status: response.StatusCode}
-}
-
-type statusError struct {
-	status int
-}
-
-func (e *statusError) Error() string {
-	return fmt.Sprintf("control plane returned HTTP %d", e.status)
-}
-
 func retryable(err error) bool {
-	if st, ok := status.FromError(err); ok {
-		switch st.Code() {
-		case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Internal:
-			return true
-		default:
-			return false
-		}
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Internal:
+		return true
+	default:
+		return false
 	}
-	var httpErr *statusError
-	if errors.As(err, &httpErr) {
-		return httpErr.status >= 500
-	}
-	return true
 }

@@ -16,10 +16,10 @@ Go-микросервис подготовки банковских сделок
 - Предупреждение и игнорирование неизвестных колонок без остановки обработки.
 - Потоковая обработка без загрузки всей поставки в память: исходный объект читается параллельными диапазонами, `CURATED` пишется сразу в S3 multipart upload.
 - Один `CURATED` Parquet для принятых сделок и, только при наличии брака, один `QUARANTINE` Parquet с причинами отклонения.
-- Уведомление Control Plane по gRPC или HTTP после успешной записи результатов.
+- Уведомление Control Plane по gRPC после успешной записи результатов.
 - Повторная доставка SQS при ошибках обработки и DLQ после настроенного числа попыток.
 - Health/readiness endpoints и graceful shutdown.
-- Локальные MinIO, LocalStack SQS и control-plane stub в Docker Compose.
+- Локальные MinIO и LocalStack SQS в Docker Compose.
 
 ## Как работает сервис
 
@@ -74,34 +74,17 @@ s3://quarantine/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deal
 
 ### Callback
 
-При заданном `control_plane.grpc_address` или `CONTROL_PLANE_GRPC_ADDRESS`
-клиент вызывает `zimmes.snapshots.v1.SnapshotService/NotifyPrepared` по gRPC.
+Задайте `control_plane.grpc_address` или `CONTROL_PLANE_GRPC_ADDRESS`.
+Клиент вызывает `zimmes.snapshots.v1.SnapshotService/NotifyPrepared` по gRPC.
 Укажите адрес вида `control-plane:9090` в доверенной сети без TLS.
 [Схема уведомления](contracts/zimmes/snapshots/v1/snapshot.proto) и Go-код
 обновляются командой `make contracts` из репозитория Infrastructure.
 Для сборки сервиса достаточно этого репозитория.
 Каждая попытка ограничена `timeout`. При Unavailable, DeadlineExceeded,
 ResourceExhausted и Internal клиент повторяет запрос в пределах `max_attempts`.
-При ошибке gRPC клиент не переключается на HTTP. Неуспешная доставка
-оставляет сообщение в SQS для последующей обработки.
-
-Если адрес gRPC не задан, используется прежний HTTP-вызов.
-
-```http
-POST <control_plane.url>
-Content-Type: application/json
-
-{
-  "snapshot_id": "ab12",
-  "report_dttm": "2026-11-16",
-  "prepared_uri": "s3://curated/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deals.parquet",
-  "source_etag": "8b52aeac934256bd6ad82069bb0669cd"
-}
-```
-
-`source_etag` и `source_version_id` берутся из ответа S3 на запись готового Parquet и передаются, если S3 вернул соответствующее значение. Разверните Control Plane с поддержкой этих полей до обновления Data Prep. Обновлённый Control Plane также принимает прежний callback с одним `snapshot_id`.
-
-Успешен любой ответ 2xx. Сетевые ошибки и 5xx повторяются внутри client согласно конфигурации. Если callback не выполнен, SQS-сообщение не удаляется.
+Передаются `snapshot_id`, `prepared_uri`, дата отчёта, доступные
+`source_etag` и `source_version_id`. Для пустого снимка передаётся
+`empty_snapshot=true`. Если запрос не подтверждён, сообщение остаётся в SQS.
 
 Доставка имеет семантику at-least-once: callback может повториться, например при остановке между успешным уведомлением и `DeleteMessage`. Control plane должен дедуплицировать уведомления по `snapshot_id`.
 
@@ -213,7 +196,7 @@ docker compose up --build -d
 - readiness: `http://localhost:8080/health/ready`;
 - MinIO Console: `http://localhost:9001` (`minioadmin` / `minioadmin`);
 - LocalStack SQS endpoint: `http://localhost:4566`;
-- control-plane stub: порт `8081`.
+- внешний сервер Control Plane по адресу `host.docker.internal:9090` или `CONTROL_PLANE_GRPC_ADDRESS`. Для полного стенда используйте `make up` из Infrastructure.
 
 Credentials предназначены только для локального запуска.
 
@@ -233,13 +216,8 @@ Credentials предназначены только для локального 
 
 ### 2. Проверить callback
 
-В Docker Desktop откройте проект **data-prep**, затем контейнер **control-plane-stub** и вкладку **Logs**. Найдите POST на `/snapshots/prepared` с телом:
-
-```json
-{"snapshot_id":"ab12","prepared_uri":"s3://curated/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deals.parquet","source_etag":"8b52aeac934256bd6ad82069bb0669cd"}
-```
-
-В логах контейнера **data-prep** должно быть сообщение `delivery completed` со значениями `deals_in=55`, `deals_ok=55`, `deals_rejected=0`. Для сделки 43 допускается ожидаемый `WARN` о сценарии «всё в конце срока».
+В стенде Infrastructure запросите `GET http://127.0.0.1:18081/v1/runs?snapshot_id=<id>`.
+Проверьте `prepared_uri` и состояние запуска.
 
 ### 3. Проверить Parquet через MinIO Console
 
@@ -300,14 +278,14 @@ docker compose down -v
 
 ## Конфигурация
 
-Локальные параметры находятся в `config/local.yml`: S3 endpoints и три bucket’а, SQS queue/polling/visibility, callback URL/timeouts/retries и HTTP server. Для других окружений инфраструктура создаёт bucket’ы, queue, DLQ и bucket notification заранее.
+Локальные параметры находятся в `config/local.yml`: S3 endpoints и три bucket’а, SQS queue/polling/visibility, адрес gRPC, таймауты и повторы и HTTP server. Для других окружений инфраструктура создаёт bucket’ы, queue, DLQ и bucket notification заранее.
 
 Настройки и credentials можно переопределить переменными окружения:
 
 - `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`;
 - `S3_RAW_BUCKET`, `S3_CURATED_BUCKET`, `S3_QUARANTINE_BUCKET`;
 - `SQS_QUEUE_URL`, `SQS_ACCESS_KEY_ID`, `SQS_SECRET_ACCESS_KEY`;
-- `CONTROL_PLANE_URL`;
+- `CONTROL_PLANE_GRPC_ADDRESS`;
 - `CONFIG_PATH` — путь к YAML-конфигурации.
 
 Секция `prep` настраивает обработку; отсутствующие значения берут значения по умолчанию:
