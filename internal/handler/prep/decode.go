@@ -203,27 +203,33 @@ func parsePeriod(value string, signed bool) (int32, error) {
 	if err != nil || magnitude <= 0 {
 		return 0, fmt.Errorf("invalid period: %s", value)
 	}
+	return encodePeriod(value, unit, magnitude, sign)
+}
+
+func encodePeriod(value string, unit byte, magnitude, sign int64) (int32, error) {
 	// Values below the day offset represent months. Check before multiplying.
 	const monthLimit = 999999
 	const dayLimit = 1<<31 - 1 - 1000000
-	if (unit == 'M' && magnitude > monthLimit) || (unit == 'Y' && magnitude > monthLimit/12) || (unit == 'Q' && magnitude > monthLimit/3) || (unit == 'D' && magnitude > dayLimit) || (unit == 'W' && magnitude > dayLimit/7) {
-		return 0, fmt.Errorf("period out of range: %s", value)
-	}
-	var code int64
+	var offset, factor int64
+	limit := int64(monthLimit)
 	switch unit {
 	case 'M':
-		code = magnitude
+		factor = 1
 	case 'Y':
-		code = magnitude * 12
+		factor = 12
 	case 'Q':
-		code = magnitude * 3
+		factor = 3
 	case 'D':
-		code = 1000000 + magnitude
+		offset, factor, limit = 1000000, 1, dayLimit
 	case 'W':
-		code = 1000000 + magnitude*7
+		offset, factor, limit = 1000000, 7, dayLimit
 	default:
 		return 0, fmt.Errorf("invalid period: %s", value)
 	}
+	if magnitude > limit/factor {
+		return 0, fmt.Errorf("period out of range: %s", value)
+	}
+	code := offset + magnitude*factor
 	code *= sign
 	if code < -1<<31 || code > 1<<31-1 {
 		return 0, fmt.Errorf("period out of int32 range: %s", value)

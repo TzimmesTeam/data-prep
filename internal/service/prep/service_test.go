@@ -219,8 +219,8 @@ func TestCuratedRowGroupTarget(t *testing.T) {
 	}
 	store := &memStore{src: src}
 	svc := newTestService(store, prepparser.Options{}, Options{RowGroupRows: 16})
-	if _, err := svc.Prep(context.Background(), &testDelivery); err != nil {
-		t.Fatal(err)
+	if _, prepErr := svc.Prep(context.Background(), &testDelivery); prepErr != nil {
+		t.Fatal(prepErr)
 	}
 	data := store.objects[curatedURI]
 	file, err := parquet.OpenFile(bytes.NewReader(data), int64(len(data)))

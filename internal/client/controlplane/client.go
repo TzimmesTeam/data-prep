@@ -29,7 +29,7 @@ func New(cfg Config) *Client {
 	return &Client{cfg: cfg, client: &http.Client{Timeout: cfg.Timeout}}
 }
 
-func (c *Client) Notify(ctx context.Context, callback models.Callback) error {
+func (c *Client) Notify(ctx context.Context, callback *models.Callback) error {
 	body, err := json.Marshal(callback)
 	if err != nil {
 		return fmt.Errorf("encode callback: %w", err)
