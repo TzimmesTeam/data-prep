@@ -54,6 +54,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.objects[key] = body
 		f.mu.Unlock()
 		w.Header().Set("ETag", `"put"`)
+		w.Header().Set("X-Amz-Version-Id", "null")
 	case r.Method == http.MethodPost && q.Has("uploadId"):
 		f.complete(w, r, key)
 	case r.Method == http.MethodDelete && q.Has("uploadId"):
@@ -130,6 +131,7 @@ func (f *fakeS3) complete(w http.ResponseWriter, r *http.Request, key string) {
 		data.Write(parts[part.PartNumber])
 	}
 	f.objects[key] = data.Bytes()
+	w.Header().Set("X-Amz-Version-Id", "multipart-version")
 	_, _ = fmt.Fprint(w, `<CompleteMultipartUploadResult><ETag>"done"</ETag></CompleteMultipartUploadResult>`)
 }
 
@@ -215,8 +217,12 @@ func TestUploadSmallUsesPut(t *testing.T) {
 	fake := newFakeS3()
 	storage := newTestStorage(t, fake, Transfer{UploadPartSize: 1024, UploadConcurrency: 2})
 	data := randomBytes(100)
-	if err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, bytes.NewReader(data), "x"); err != nil {
+	revision, err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, bytes.NewReader(data), "x")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if want := (models.ObjectRevision{ETag: "put"}); revision != want {
+		t.Fatalf("revision %+v, want %+v", revision, want)
 	}
 	if !bytes.Equal(fake.objects["curated/a.parquet"], data) {
 		t.Fatal("object differs")
@@ -230,8 +236,12 @@ func TestUploadMultipart(t *testing.T) {
 		data := randomBytes(size)
 
 		body := io.MultiReader(bytes.NewReader(data[:size/3]), bytes.NewReader(data[size/3:]))
-		if err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, body, "x"); err != nil {
+		revision, err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, body, "x")
+		if err != nil {
 			t.Fatal(err)
+		}
+		if want := (models.ObjectRevision{VersionID: "multipart-version", ETag: "done"}); revision != want {
+			t.Fatalf("size %d: revision %+v, want %+v", size, revision, want)
 		}
 		if !bytes.Equal(fake.objects["curated/a.parquet"], data) {
 			t.Fatalf("size %d: object differs", size)
@@ -243,7 +253,7 @@ func TestUploadAbortsOnBodyError(t *testing.T) {
 	fake := newFakeS3()
 	storage := newTestStorage(t, fake, Transfer{UploadPartSize: 1024, UploadConcurrency: 2})
 	body := io.MultiReader(bytes.NewReader(randomBytes(3000)), errReader{})
-	err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, body, "x")
+	_, err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, body, "x")
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -259,7 +269,7 @@ func TestUploadAbortsOnPartError(t *testing.T) {
 	fake := newFakeS3()
 	fake.failPart = 2
 	storage := newTestStorage(t, fake, Transfer{UploadPartSize: 1024, UploadConcurrency: 2})
-	err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, bytes.NewReader(randomBytes(8000)), "x")
+	_, err := storage.Upload(context.Background(), URI{Bucket: "curated", Key: "a.parquet"}, bytes.NewReader(randomBytes(8000)), "x")
 	if err == nil {
 		t.Fatal("expected an error")
 	}

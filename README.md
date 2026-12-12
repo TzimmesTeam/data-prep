@@ -1,6 +1,6 @@
 # data-prep
 
-Go-микросервис подготовки банковских сделок для последующего расчёта денежных потоков. Он получает стандартное S3 event notification через SQS, читает CSV или Excel (`.xlsx`/`.xlsm`) из `RAW`, преобразует и проверяет сделки, записывает Parquet в `CURATED` и `QUARANTINE`, после чего сообщает `snapshot_id` в control plane.
+Go-микросервис подготовки банковских сделок для последующего расчёта денежных потоков. Он получает стандартное S3 event notification через SQS, читает CSV или Excel (`.xlsx`/`.xlsm`) из `RAW`, преобразует и проверяет сделки, записывает Parquet в `CURATED` и `QUARANTINE`, после чего передаёт control plane идентификатор снапшота и адрес готового Parquet.
 
 Сервис не рассчитывает денежные потоки, PV или dNPV. Он не делит поставку на батчи или партиции и не ограничивает число строк: один входной файл даёт один основной Parquet-файл.
 
@@ -32,7 +32,7 @@ CSV загружен в RAW
     → разбор, преобразование, defaults и валидация на всех ядрах
     → CURATED/deals.parquet (потоковый multipart upload во время разбора)
     → QUARANTINE/deals.parquet, только если есть отклонённые строки
-    → POST {"snapshot_id":"..."} в control plane
+    → POST {"snapshot_id":"...","prepared_uri":"s3://curated/..."} в control plane
     → DeleteMessage
 ```
 
@@ -70,7 +70,7 @@ s3://quarantine/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deal
 
 Повторная обработка той же поставки использует те же ключи и перезаписывает объекты. `QUARANTINE` содержит колонки `row`, `deal_id` и `reasons`: номер строки CSV, доступный исходный ID и список причин.
 
-Частичный брак не отменяет обработку. Если все сделки отклонены, сервис всё равно создаёт корректный CURATED Parquet с нулём строк, записывает весь брак в QUARANTINE и отправляет callback.
+Частичный брак не отменяет обработку. Все принятые сделки должны иметь одну отчётную дату. Разные даты прерывают публикацию. Excel serial 60 в эпохе 1900 отклоняется. Если все сделки отклонены, сервис всё равно создаёт корректный CURATED Parquet с нулём строк, записывает весь брак в QUARANTINE и отправляет callback с `empty_snapshot=true` без подстановки даты.
 
 ### Callback
 
@@ -78,8 +78,15 @@ s3://quarantine/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deal
 POST <control_plane.url>
 Content-Type: application/json
 
-{"snapshot_id":"ab12"}
+{
+  "snapshot_id": "ab12",
+  "report_dttm": "2026-11-16",
+  "prepared_uri": "s3://curated/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deals.parquet",
+  "source_etag": "8b52aeac934256bd6ad82069bb0669cd"
+}
 ```
+
+`source_etag` и `source_version_id` берутся из ответа S3 на запись готового Parquet и передаются, если S3 вернул соответствующее значение. Разверните Control Plane с поддержкой этих полей до обновления Data Prep. Обновлённый Control Plane также принимает прежний callback с одним `snapshot_id`.
 
 Успешен любой ответ 2xx. Сетевые ошибки и 5xx повторяются внутри client согласно конфигурации. Если callback не выполнен, SQS-сообщение не удаляется.
 
@@ -114,7 +121,7 @@ Content-Type: application/json
 
 Остальные известные колонки можно опускать: они считаются пустыми. Порядок колонок произвольный. Дубликат известной колонки или отсутствие обязательной колонки — ошибка всего файла. Неизвестная колонка вызывает `WARN`, игнорируется и не мешает обработке.
 
-У каждой принятой сделки восемь минимальных полей непустые. Пустой `currency_id` преобразуется в `NULL`; непустой код должен быть известным ISO 4217 кодом. Нулевой и отрицательный `current_principal_amt` допустимы.
+У каждой принятой сделки восемь минимальных полей непустые. Пустой `currency_id` преобразуется в `NULL`; непустой код должен быть известным ISO 4217 кодом. Отрицательный остаток допустим. Нулевой остаток, погашение не позже отчётной даты и неподдерживаемые коды 4–6 отправляются в карантин.
 
 ### Скалярные значения
 
@@ -216,7 +223,7 @@ Credentials предназначены только для локального 
 В Docker Desktop откройте проект **data-prep**, затем контейнер **control-plane-stub** и вкладку **Logs**. Найдите POST на `/snapshots/prepared` с телом:
 
 ```json
-{"snapshot_id":"ab12"}
+{"snapshot_id":"ab12","prepared_uri":"s3://curated/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deals.parquet","source_etag":"8b52aeac934256bd6ad82069bb0669cd"}
 ```
 
 В логах контейнера **data-prep** должно быть сообщение `delivery completed` со значениями `deals_in=55`, `deals_ok=55`, `deals_rejected=0`. Для сделки 43 допускается ожидаемый `WARN` о сценарии «всё в конце срока».
@@ -295,7 +302,8 @@ docker compose down -v
 | Параметр | По умолчанию | Назначение |
 |---|---|---|
 | `workers` | `0` (= `GOMAXPROCS`) | число параллельных воркеров, env `PREP_WORKERS` |
-| `chunk_size_mb` | `4` | размер чанка CSV; один чанк — один row group |
+| `chunk_size_mb` | `4` | размер чанка CSV |
+| `row_group_rows` | `0` | максимум строк в row group, env `PREP_ROW_GROUP_ROWS`. При нуле один непустой пакет парсера образует один row group |
 | `compression` | `none` | сжатие Parquet: `none` (без сжатия, как в v0.1.0) или `zstd` |
 | `download_part_size_mb` / `download_concurrency` | `8` / `8` | параллельное чтение исходного объекта |
 | `upload_part_size_mb` / `upload_concurrency` | `16` / `4` | multipart upload `CURATED`, часть не меньше 5 МБ |

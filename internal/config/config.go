@@ -24,7 +24,8 @@ type Config struct {
 type Prep struct {
 	Workers int `yaml:"workers" env:"PREP_WORKERS"`
 
-	ChunkSizeMB int `yaml:"chunk_size_mb" env-default:"4"`
+	ChunkSizeMB  int   `yaml:"chunk_size_mb" env-default:"4"`
+	RowGroupRows int64 `yaml:"row_group_rows" env:"PREP_ROW_GROUP_ROWS"`
 
 	Compression         string `yaml:"compression" env-default:"none"`
 	DownloadPartSizeMB  int    `yaml:"download_part_size_mb" env-default:"8"`
@@ -143,7 +144,7 @@ func (c *Config) validateControlPlane() error {
 
 func (c *Config) validatePrep() error {
 	p := c.Prep
-	if p.Workers < 0 || p.ChunkSizeMB < 0 || p.DownloadPartSizeMB < 0 || p.DownloadConcurrency < 0 ||
+	if p.Workers < 0 || p.ChunkSizeMB < 0 || p.RowGroupRows < 0 || p.DownloadPartSizeMB < 0 || p.DownloadConcurrency < 0 ||
 		p.UploadConcurrency < 0 || p.LogSamples < 0 {
 		return fmt.Errorf("prep settings must not be negative")
 	}

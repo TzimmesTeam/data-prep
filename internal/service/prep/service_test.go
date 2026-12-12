@@ -27,6 +27,7 @@ type memStore struct {
 	src       []byte
 	objects   map[string][]byte
 	failAfter int
+	failAtEOF bool
 }
 
 func (m *memStore) HeadSource(context.Context, s3storage.URI) (models.Source, error) {
@@ -37,16 +38,19 @@ func (m *memStore) OpenSource(context.Context, s3storage.URI, models.Source) (io
 	return io.NopCloser(bytes.NewReader(m.src)), nil
 }
 
-func (m *memStore) Upload(_ context.Context, uri s3storage.URI, body io.Reader, _ string) error {
+func (m *memStore) Upload(_ context.Context, uri s3storage.URI, body io.Reader, _ string) (models.ObjectRevision, error) {
 	if m.failAfter > 0 {
 		if _, err := io.CopyN(io.Discard, body, int64(m.failAfter)); err != nil {
-			return err
+			return models.ObjectRevision{}, err
 		}
-		return errors.New("upload failed")
+		return models.ObjectRevision{}, errors.New("upload failed")
 	}
 	data, err := io.ReadAll(body)
 	if err != nil {
-		return err
+		return models.ObjectRevision{}, err
+	}
+	if m.failAtEOF {
+		return models.ObjectRevision{}, errors.New("upload failed")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -54,7 +58,7 @@ func (m *memStore) Upload(_ context.Context, uri s3storage.URI, body io.Reader, 
 		m.objects = map[string][]byte{}
 	}
 	m.objects[uri.String()] = data
-	return nil
+	return models.ObjectRevision{VersionID: uri.Bucket + "-version", ETag: uri.Bucket + "-etag"}, nil
 }
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -171,6 +175,12 @@ func checkGoldenParquet(t *testing.T, input, goldenName, compression string) {
 	if result.Stats != wantStats {
 		t.Fatalf("stats %+v, want %+v", result.Stats, wantStats)
 	}
+	if result.CuratedURI != curatedURI {
+		t.Fatalf("curated URI %q, want %q", result.CuratedURI, curatedURI)
+	}
+	if wantRevision := (models.ObjectRevision{VersionID: "curated-version", ETag: "curated-etag"}); result.CuratedRevision != wantRevision {
+		t.Fatalf("curated revision %+v, want %+v", result.CuratedRevision, wantRevision)
+	}
 	quarantine, ok := store.objects[quarantineURI]
 	if len(want.Rejected) == 0 {
 		if ok || result.QuarantineURI != "" {
@@ -199,6 +209,31 @@ func TestCuratedSchemaUnchanged(t *testing.T) {
 	}
 	if got, want := file.Schema().String(), parquet.SchemaOf(models.Deal{}).String(); got != want {
 		t.Fatalf("schema differs:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestCuratedRowGroupTarget(t *testing.T) {
+	src, err := os.ReadFile("../../../deals.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &memStore{src: src}
+	svc := newTestService(store, prepparser.Options{}, Options{RowGroupRows: 16})
+	if _, err := svc.Prep(context.Background(), &testDelivery); err != nil {
+		t.Fatal(err)
+	}
+	data := store.objects[curatedURI]
+	file, err := parquet.OpenFile(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]int64, 0, len(file.RowGroups()))
+	for _, group := range file.RowGroups() {
+		got = append(got, group.NumRows())
+	}
+	want := []int64{16, 16, 16, 7}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("row groups %v, want %v", got, want)
 	}
 }
 
@@ -253,6 +288,18 @@ func TestPrepUploadFailureIsReported(t *testing.T) {
 	}
 }
 
+func TestPrepFailureAfterReadingEntireUpload(t *testing.T) {
+	src, err := os.ReadFile("../../../deals.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &memStore{src: src, failAtEOF: true}
+	svc := newTestService(store, prepparser.Options{}, Options{})
+	if _, err := svc.Prep(context.Background(), &testDelivery); err == nil || err.Error() != "upload failed" {
+		t.Fatalf("got error %v, want upload failure", err)
+	}
+}
+
 func benchCSV(tb testing.TB, n int) []byte {
 	tb.Helper()
 	raw, err := os.ReadFile("../../../deals.csv")
@@ -272,9 +319,9 @@ func benchCSV(tb testing.TB, n int) []byte {
 
 type discardStore struct{ memStore }
 
-func (d *discardStore) Upload(_ context.Context, _ s3storage.URI, body io.Reader, _ string) error {
+func (d *discardStore) Upload(_ context.Context, _ s3storage.URI, body io.Reader, _ string) (models.ObjectRevision, error) {
 	_, err := io.Copy(io.Discard, body)
-	return err
+	return models.ObjectRevision{}, err
 }
 
 func BenchmarkPrep(b *testing.B) {
@@ -299,5 +346,21 @@ func BenchmarkPrep(b *testing.B) {
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*rows), "ns/row")
 		})
+	}
+}
+
+func TestSnapshotDateConsistency(t *testing.T) {
+	s := &parquetSink{}
+	a, b := int64(0), int64(86400)
+	batch := s.NewBatch().(*rowGroupBatch)
+	if err := batch.Deal(&models.Deal{ReportDt: &a}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Deal(&models.Deal{ReportDt: &b}); err == nil {
+		t.Fatal("mixed dates within group")
+	}
+	s.reportDate = "1970-01-02"
+	if err := s.Commit(batch, nil); err == nil {
+		t.Fatal("mixed dates across groups")
 	}
 }

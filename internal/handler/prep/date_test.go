@@ -81,7 +81,10 @@ func referenceExcel(serial float64, date1904 bool) (int64, bool) {
 	if date1904 {
 		return time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, days).Unix(), true
 	}
-	if days < 61 {
+	if days == 60 {
+		return 0, false
+	}
+	if days < 60 {
 		return time.Date(1899, 12, 31, 0, 0, 0, 0, time.UTC).AddDate(0, 0, days).Unix(), true
 	}
 	return time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).AddDate(0, 0, days).Unix(), true
@@ -117,4 +120,17 @@ func FuzzTrimAndFields(f *testing.F) {
 			t.Fatalf("fields(%q) = %q, want %q", s, got, want)
 		}
 	})
+}
+
+func TestPeriodEncodingBounds(t *testing.T) {
+	for _, v := range []string{"1000000M", "1000001M", "1537228672809129302Y", "9223372036854775807W", "333334Q", "2146483648D"} {
+		if _, err := parsePeriod(v, false); err == nil {
+			t.Errorf("%s unexpectedly accepted", v)
+		}
+	}
+	for v, want := range map[string]int32{"1D": 1000001, "999999M": 999999, "-1W": -1000007} {
+		if got, err := parsePeriod(v, true); err != nil || got != want {
+			t.Errorf("%s: %v %v", v, got, err)
+		}
+	}
 }

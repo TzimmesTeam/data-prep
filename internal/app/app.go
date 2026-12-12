@@ -63,6 +63,7 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Quarantine: cfg.S3.QuarantineBucket,
 	}, prepservice.Options{
 		Compression:   cfg.Prep.Compression,
+		RowGroupRows:  cfg.Prep.RowGroupRows,
 		RejectSamples: cfg.Prep.LogSamples,
 	}, log)
 	notifier := controlplane.New(controlplane.Config{

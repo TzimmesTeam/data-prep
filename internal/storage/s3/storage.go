@@ -108,12 +108,10 @@ func (s *Storage) HeadSource(ctx context.Context, uri URI) (models.Source, error
 		return models.Source{}, fmt.Errorf("head source %s: %w", uri.String(), err)
 	}
 
-	versionID := strings.TrimSpace(aws.ToString(output.VersionId))
-	etag := strings.Trim(aws.ToString(output.ETag), "\"")
-	revision := versionID
-	if revision == "" || revision == "null" {
-		versionID = ""
-		revision = etag
+	object := objectRevision(output.VersionId, output.ETag)
+	revision := object.VersionID
+	if revision == "" {
+		revision = object.ETag
 	}
 	if revision == "" {
 		return models.Source{}, fmt.Errorf("source %s has neither VersionId nor ETag", uri.String())
@@ -121,8 +119,8 @@ func (s *Storage) HeadSource(ctx context.Context, uri URI) (models.Source, error
 	return models.Source{
 		URI:       uri.String(),
 		Revision:  revision,
-		VersionID: versionID,
-		ETag:      etag,
+		VersionID: object.VersionID,
+		ETag:      object.ETag,
 		SizeBytes: aws.ToInt64(output.ContentLength),
 	}, nil
 }

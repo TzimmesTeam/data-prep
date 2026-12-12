@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/TzimmesTeam/data-prep/internal/domain/models"
@@ -139,11 +140,11 @@ func (r *rangeReader) Close() error {
 	return nil
 }
 
-func (s *Storage) Upload(ctx context.Context, uri URI, body io.Reader, contentType string) error {
+func (s *Storage) Upload(ctx context.Context, uri URI, body io.Reader, contentType string) (models.ObjectRevision, error) {
 	partSize := s.transfer.UploadPartSize
 	first, err := readPart(body, partSize)
 	if err != nil {
-		return fmt.Errorf("read upload body for %s: %w", uri.String(), err)
+		return models.ObjectRevision{}, fmt.Errorf("read upload body for %s: %w", uri.String(), err)
 	}
 	if int64(len(first)) < partSize {
 		return s.put(ctx, uri, first, contentType)
@@ -160,8 +161,8 @@ func readPart(body io.Reader, size int64) ([]byte, error) {
 	return buf[:n], err
 }
 
-func (s *Storage) put(ctx context.Context, uri URI, data []byte, contentType string) error {
-	_, err := s.client.PutObject(ctx, &awss3.PutObjectInput{
+func (s *Storage) put(ctx context.Context, uri URI, data []byte, contentType string) (models.ObjectRevision, error) {
+	output, err := s.client.PutObject(ctx, &awss3.PutObjectInput{
 		Bucket:        aws.String(uri.Bucket),
 		Key:           aws.String(uri.Key),
 		Body:          bytes.NewReader(data),
@@ -169,9 +170,9 @@ func (s *Storage) put(ctx context.Context, uri URI, data []byte, contentType str
 		ContentType:   aws.String(contentType),
 	})
 	if err != nil {
-		return fmt.Errorf("put object %s: %w", uri.String(), err)
+		return models.ObjectRevision{}, fmt.Errorf("put object %s: %w", uri.String(), err)
 	}
-	return nil
+	return objectRevision(output.VersionId, output.ETag), nil
 }
 
 type multipartUpload struct {
@@ -183,27 +184,28 @@ type multipartUpload struct {
 	err      error
 }
 
-func (s *Storage) multipart(ctx context.Context, uri URI, body io.Reader, first []byte, contentType string) error {
+func (s *Storage) multipart(ctx context.Context, uri URI, body io.Reader, first []byte, contentType string) (models.ObjectRevision, error) {
 	created, err := s.client.CreateMultipartUpload(ctx, &awss3.CreateMultipartUploadInput{
 		Bucket:      aws.String(uri.Bucket),
 		Key:         aws.String(uri.Key),
 		ContentType: aws.String(contentType),
 	})
 	if err != nil {
-		return fmt.Errorf("create multipart upload %s: %w", uri.String(), err)
+		return models.ObjectRevision{}, fmt.Errorf("create multipart upload %s: %w", uri.String(), err)
 	}
 	m := &multipartUpload{storage: s, uri: uri, uploadID: created.UploadId}
 	uploadCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	err = m.sendParts(uploadCtx, cancel, body, first)
+	var revision models.ObjectRevision
 	if err == nil {
-		err = m.complete(ctx)
+		revision, err = m.complete(ctx)
 	}
 	if err != nil {
 		m.abort(context.WithoutCancel(ctx))
-		return err
+		return models.ObjectRevision{}, err
 	}
-	return nil
+	return revision, nil
 }
 
 func (m *multipartUpload) sendParts(ctx context.Context, cancel context.CancelFunc, body io.Reader, first []byte) error {
@@ -263,19 +265,27 @@ func (m *multipartUpload) uploadPart(ctx context.Context, number int32, data []b
 	return nil
 }
 
-func (m *multipartUpload) complete(ctx context.Context) error {
+func (m *multipartUpload) complete(ctx context.Context) (models.ObjectRevision, error) {
 	parts := m.parts
 	sortParts(parts)
-	_, err := m.storage.client.CompleteMultipartUpload(ctx, &awss3.CompleteMultipartUploadInput{
+	output, err := m.storage.client.CompleteMultipartUpload(ctx, &awss3.CompleteMultipartUploadInput{
 		Bucket:          aws.String(m.uri.Bucket),
 		Key:             aws.String(m.uri.Key),
 		UploadId:        m.uploadID,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
 	})
 	if err != nil {
-		return fmt.Errorf("complete multipart upload %s: %w", m.uri.String(), err)
+		return models.ObjectRevision{}, fmt.Errorf("complete multipart upload %s: %w", m.uri.String(), err)
 	}
-	return nil
+	return objectRevision(output.VersionId, output.ETag), nil
+}
+
+func objectRevision(versionID, etag *string) models.ObjectRevision {
+	version := strings.TrimSpace(aws.ToString(versionID))
+	if version == "null" {
+		version = ""
+	}
+	return models.ObjectRevision{VersionID: version, ETag: strings.Trim(aws.ToString(etag), "\"")}
 }
 
 func (m *multipartUpload) abort(ctx context.Context) {

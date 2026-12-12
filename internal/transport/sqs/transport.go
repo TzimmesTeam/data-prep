@@ -32,7 +32,7 @@ type Config struct {
 }
 
 type Notifier interface {
-	Notify(context.Context, string) error
+	Notify(context.Context, models.Callback) error
 }
 
 type Transport struct {
@@ -128,7 +128,14 @@ func (t *Transport) handleMessage(ctx context.Context, message types.Message) er
 		if err != nil {
 			return err
 		}
-		if err := t.notify.Notify(ctx, delivery.SnapshotID); err != nil {
+		if err := t.notify.Notify(ctx, models.Callback{
+			Empty:           result.Stats.DealsOK == 0,
+			ReportDate:      result.ReportDate,
+			SnapshotID:      delivery.SnapshotID,
+			PreparedURI:     result.CuratedURI,
+			SourceVersionID: result.CuratedRevision.VersionID,
+			SourceETag:      result.CuratedRevision.ETag,
+		}); err != nil {
 			return fmt.Errorf("notify control plane: %w", err)
 		}
 		t.log.InfoContext(ctx, "delivery completed",

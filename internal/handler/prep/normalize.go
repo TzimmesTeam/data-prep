@@ -176,6 +176,14 @@ func normalizeCalendars(deal *models.Deal, a *arena) {
 func validateMaturity(deal *models.Deal, d *rowDecoder) {
 	if deal.DealDt != nil && deal.MaturityDt != nil && *deal.MaturityDt <= *deal.DealDt {
 		d.add(fMaturityDttm, "must be after deal_dttm")
+	} else if deal.ReportDt != nil && deal.MaturityDt != nil && *deal.MaturityDt <= *deal.ReportDt {
+		d.add(fMaturityDttm, "must be after report_dttm")
+	}
+	if deal.DayConventionCd != nil && (*deal.DayConventionCd < 1 || *deal.DayConventionCd > 3) {
+		d.add(fDayConventionCd, "unsupported by cashflow engine")
+	}
+	if deal.CurrentPrincipalAmt != nil && *deal.CurrentPrincipalAmt == 0 {
+		d.add(fCurrentPrincipalAmt, "zero balance produces no cashflows")
 	}
 }
 

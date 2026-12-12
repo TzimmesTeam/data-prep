@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/TzimmesTeam/data-prep/internal/domain/models"
 	prepparser "github.com/TzimmesTeam/data-prep/internal/handler/prep"
@@ -14,6 +15,7 @@ import (
 )
 
 type parquetSink struct {
+	reportDate    string
 	dealsWriter   *parquet.GenericWriter[models.Deal]
 	rejectedFile  *os.File
 	rejectsWriter *parquet.GenericWriter[models.RejectedDeal]
@@ -44,11 +46,15 @@ func newParquetSink(deals io.Writer, opts Options, log *slog.Logger) (*parquetSi
 	if err != nil {
 		return nil, fmt.Errorf("create quarantine temporary file: %w", err)
 	}
+	batchOpts := append([]parquet.WriterOption{}, writerOpts...)
+	if opts.RowGroupRows > 0 {
+		batchOpts = append(batchOpts, parquet.MaxRowsPerRowGroup(opts.RowGroupRows))
+	}
 	return &parquetSink{
 		dealsWriter:   parquet.NewGenericWriter[models.Deal](deals, writerOpts...),
 		rejectedFile:  rejectedFile,
 		rejectsWriter: parquet.NewGenericWriter[models.RejectedDeal](rejectedFile, writerOpts...),
-		writerOpts:    writerOpts,
+		writerOpts:    batchOpts,
 		rejectSamples: opts.RejectSamples,
 		log:           log,
 	}, nil
@@ -57,12 +63,13 @@ func newParquetSink(deals io.Writer, opts Options, log *slog.Logger) (*parquetSi
 const writeRows = 256
 
 type rowGroupBatch struct {
+	report  int64
 	sink    *parquetSink
 	buf     bytes.Buffer
 	writer  *parquet.GenericWriter[models.Deal]
 	pending []models.Deal
 	rows    int
-	encoded parquet.RowGroup
+	encoded []parquet.RowGroup
 }
 
 func (s *parquetSink) NewBatch() prepparser.BatchSink {
@@ -72,6 +79,13 @@ func (s *parquetSink) NewBatch() prepparser.BatchSink {
 }
 
 func (b *rowGroupBatch) Deal(deal *models.Deal) error {
+	if deal.ReportDt == nil {
+		return fmt.Errorf("missing report_dttm")
+	}
+	if b.rows > 0 && b.report != *deal.ReportDt {
+		return fmt.Errorf("mixed report_dttm in snapshot")
+	}
+	b.report = *deal.ReportDt
 	b.pending = append(b.pending, *deal)
 	b.rows++
 	if len(b.pending) == writeRows {
@@ -103,11 +117,8 @@ func (b *rowGroupBatch) Flush() error {
 	if err != nil {
 		return fmt.Errorf("open curated Parquet batch: %w", err)
 	}
-	if groups := file.RowGroups(); len(groups) == 1 {
-		b.encoded = groups[0]
-		return nil
-	}
-	return fmt.Errorf("curated Parquet batch has %d row groups, want 1", len(file.RowGroups()))
+	b.encoded = file.RowGroups()
+	return nil
 }
 
 func (b *rowGroupBatch) Discard() {
@@ -125,8 +136,15 @@ func (s *parquetSink) Commit(batch prepparser.BatchSink, rejected []models.Rejec
 		return fmt.Errorf("unexpected batch type %T", batch)
 	}
 	rows := b.rows
-	if b.encoded != nil {
-		if _, err := s.dealsWriter.WriteRowGroup(b.encoded); err != nil {
+	if rows > 0 {
+		date := time.Unix(b.report, 0).UTC().Format(time.DateOnly)
+		if s.reportDate != "" && s.reportDate != date {
+			return fmt.Errorf("mixed report_dttm across row groups")
+		}
+		s.reportDate = date
+	}
+	for _, group := range b.encoded {
+		if _, err := s.dealsWriter.WriteRowGroup(group); err != nil {
 			return fmt.Errorf("write curated Parquet row group: %w", err)
 		}
 	}

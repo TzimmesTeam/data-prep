@@ -203,6 +203,12 @@ func parsePeriod(value string, signed bool) (int32, error) {
 	if err != nil || magnitude <= 0 {
 		return 0, fmt.Errorf("invalid period: %s", value)
 	}
+	// Values below the day offset represent months. Check before multiplying.
+	const monthLimit = 999999
+	const dayLimit = 1<<31 - 1 - 1000000
+	if (unit == 'M' && magnitude > monthLimit) || (unit == 'Y' && magnitude > monthLimit/12) || (unit == 'Q' && magnitude > monthLimit/3) || (unit == 'D' && magnitude > dayLimit) || (unit == 'W' && magnitude > dayLimit/7) {
+		return 0, fmt.Errorf("period out of range: %s", value)
+	}
 	var code int64
 	switch unit {
 	case 'M':

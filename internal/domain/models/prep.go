@@ -29,13 +29,25 @@ type Source struct {
 }
 
 type PrepResult struct {
-	Delivery      Delivery
-	Source        Source
-	CuratedURI    string
-	QuarantineURI string
-	Stats         Stats
+	ReportDate      string
+	Delivery        Delivery
+	Source          Source
+	CuratedURI      string
+	CuratedRevision ObjectRevision
+	QuarantineURI   string
+	Stats           Stats
+}
+
+type ObjectRevision struct {
+	VersionID string
+	ETag      string
 }
 
 type Callback struct {
-	SnapshotID string `json:"snapshot_id"`
+	Empty           bool   `json:"empty_snapshot,omitempty"`
+	ReportDate      string `json:"report_dttm,omitempty"`
+	SnapshotID      string `json:"snapshot_id"`
+	PreparedURI     string `json:"prepared_uri"`
+	SourceVersionID string `json:"source_version_id,omitempty"`
+	SourceETag      string `json:"source_etag,omitempty"`
 }
