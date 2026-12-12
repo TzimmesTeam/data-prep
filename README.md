@@ -77,7 +77,9 @@ s3://quarantine/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deal
 При заданном `control_plane.grpc_address` или `CONTROL_PLANE_GRPC_ADDRESS`
 клиент вызывает `zimmes.snapshots.v1.SnapshotService/NotifyPrepared` по gRPC.
 Укажите адрес вида `control-plane:9090` в доверенной сети без TLS.
-Схема и генератор находятся в репозитории control-plane в каталоге `api`.
+[Схема уведомления](contracts/zimmes/snapshots/v1/snapshot.proto) и Go-код
+обновляются командой `make contracts` из репозитория Infrastructure.
+Для сборки сервиса достаточно этого репозитория.
 Каждая попытка ограничена `timeout`. При Unavailable, DeadlineExceeded,
 ResourceExhausted и Internal клиент повторяет запрос в пределах `max_attempts`.
 При ошибке gRPC клиент не переключается на HTTP. Неуспешная доставка
