@@ -63,6 +63,7 @@ type SQS struct {
 }
 
 type ControlPlane struct {
+	GRPCAddress string        `yaml:"grpc_address" env:"CONTROL_PLANE_GRPC_ADDRESS"`
 	URL         string        `yaml:"url" env:"CONTROL_PLANE_URL"`
 	Timeout     time.Duration `yaml:"timeout"`
 	MaxAttempts int           `yaml:"max_attempts"`
@@ -133,7 +134,7 @@ func (c *Config) validateSQS() error {
 }
 
 func (c *Config) validateControlPlane() error {
-	if _, err := url.ParseRequestURI(c.ControlPlane.URL); err != nil {
+	if _, err := url.ParseRequestURI(c.ControlPlane.URL); c.ControlPlane.GRPCAddress == "" && err != nil {
 		return fmt.Errorf("invalid control plane URL: %w", err)
 	}
 	if c.ControlPlane.Timeout <= 0 || c.ControlPlane.MaxAttempts <= 0 || c.ControlPlane.RetryDelay <= 0 {

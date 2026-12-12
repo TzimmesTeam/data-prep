@@ -16,7 +16,7 @@ Go-микросервис подготовки банковских сделок
 - Предупреждение и игнорирование неизвестных колонок без остановки обработки.
 - Потоковая обработка без загрузки всей поставки в память: исходный объект читается параллельными диапазонами, `CURATED` пишется сразу в S3 multipart upload.
 - Один `CURATED` Parquet для принятых сделок и, только при наличии брака, один `QUARANTINE` Parquet с причинами отклонения.
-- HTTP callback в control plane после успешной записи результатов.
+- Уведомление Control Plane по gRPC или HTTP после успешной записи результатов.
 - Повторная доставка SQS при ошибках обработки и DLQ после настроенного числа попыток.
 - Health/readiness endpoints и graceful shutdown.
 - Локальные MinIO, LocalStack SQS и control-plane stub в Docker Compose.
@@ -32,7 +32,7 @@ CSV загружен в RAW
     → разбор, преобразование, defaults и валидация на всех ядрах
     → CURATED/deals.parquet (потоковый multipart upload во время разбора)
     → QUARANTINE/deals.parquet, только если есть отклонённые строки
-    → POST {"snapshot_id":"...","prepared_uri":"s3://curated/..."} в control plane
+    → NotifyPrepared в Control Plane
     → DeleteMessage
 ```
 
@@ -74,6 +74,17 @@ s3://quarantine/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deal
 
 ### Callback
 
+При заданном `control_plane.grpc_address` или `CONTROL_PLANE_GRPC_ADDRESS`
+клиент вызывает `zimmes.snapshots.v1.SnapshotService/NotifyPrepared` по gRPC.
+Укажите адрес вида `control-plane:9090` в доверенной сети без TLS.
+Схема и генератор находятся в репозитории control-plane в каталоге `api`.
+Каждая попытка ограничена `timeout`. При Unavailable, DeadlineExceeded,
+ResourceExhausted и Internal клиент повторяет запрос в пределах `max_attempts`.
+При ошибке gRPC клиент не переключается на HTTP. Неуспешная доставка
+оставляет сообщение в SQS для последующей обработки.
+
+Если адрес gRPC не задан, используется прежний HTTP-вызов.
+
 ```http
 POST <control_plane.url>
 Content-Type: application/json
@@ -90,7 +101,7 @@ Content-Type: application/json
 
 Успешен любой ответ 2xx. Сетевые ошибки и 5xx повторяются внутри client согласно конфигурации. Если callback не выполнен, SQS-сообщение не удаляется.
 
-Доставка имеет семантику at-least-once: callback может повториться, например при остановке между успешным POST и `DeleteMessage`. Control plane должен дедуплицировать уведомления по `snapshot_id`.
+Доставка имеет семантику at-least-once: callback может повториться, например при остановке между успешным уведомлением и `DeleteMessage`. Control plane должен дедуплицировать уведомления по `snapshot_id`.
 
 ## CSV и преобразования
 

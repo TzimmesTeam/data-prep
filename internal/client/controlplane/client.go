@@ -10,10 +10,17 @@ import (
 	"net/http"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
 	"github.com/TzimmesTeam/data-prep/internal/domain/models"
+	pb "github.com/TzimmesTeam/data-prep/internal/snapshotv1"
 )
 
 type Config struct {
+	GRPCAddress string
 	URL         string
 	Timeout     time.Duration
 	MaxAttempts int
@@ -21,22 +28,53 @@ type Config struct {
 }
 
 type Client struct {
+	conn   *grpc.ClientConn
 	cfg    Config
 	client *http.Client
 }
 
-func New(cfg Config) *Client {
-	return &Client{cfg: cfg, client: &http.Client{Timeout: cfg.Timeout}}
+func New(cfg Config) (*Client, error) {
+	c := &Client{cfg: cfg, client: &http.Client{Timeout: cfg.Timeout}}
+	if cfg.GRPCAddress != "" {
+		conn, err := grpc.NewClient(cfg.GRPCAddress, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+		if err != nil {
+			return nil, err
+		}
+		c.conn = conn
+	}
+	return c, nil
+}
+
+func (c *Client) Close() error {
+	if c.conn != nil {
+		return c.conn.Close()
+	}
+	return nil
 }
 
 func (c *Client) Notify(ctx context.Context, callback *models.Callback) error {
+	if c.conn != nil {
+		req := &pb.NotifyPreparedRequest{SnapshotId: callback.SnapshotID, PreparedUri: callback.PreparedURI,
+			ReportDttm: callback.ReportDate, SourceVersionId: callback.SourceVersionID, SourceEtag: callback.SourceETag, EmptySnapshot: callback.Empty}
+		rpc := pb.NewSnapshotServiceClient(c.conn)
+		return c.retry(ctx, func(ctx context.Context) error {
+			_, err := rpc.NotifyPrepared(ctx, req)
+			return err
+		})
+	}
 	body, err := json.Marshal(callback)
 	if err != nil {
 		return fmt.Errorf("encode callback: %w", err)
 	}
+	return c.retry(ctx, func(ctx context.Context) error { return c.send(ctx, body) })
+}
+
+func (c *Client) retry(ctx context.Context, send func(context.Context) error) error {
 	var lastErr error
 	for attempt := 1; attempt <= c.cfg.MaxAttempts; attempt++ {
-		lastErr = c.send(ctx, body)
+		attemptCtx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+		lastErr = send(attemptCtx)
+		cancel()
 		if lastErr == nil {
 			return nil
 		}
@@ -81,9 +119,17 @@ func (e *statusError) Error() string {
 }
 
 func retryable(err error) bool {
-	var status *statusError
-	if errors.As(err, &status) {
-		return status.status >= 500
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Internal:
+			return true
+		default:
+			return false
+		}
+	}
+	var httpErr *statusError
+	if errors.As(err, &httpErr) {
+		return httpErr.status >= 500
 	}
 	return true
 }

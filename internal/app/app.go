@@ -17,9 +17,10 @@ import (
 )
 
 type App struct {
-	HTTP  *httpapp.App
-	Queue *sqstransport.Transport
-	log   *slog.Logger
+	notifier *controlplane.Client
+	HTTP     *httpapp.App
+	Queue    *sqstransport.Transport
+	log      *slog.Logger
 }
 
 func New(cfg *config.Config, log *slog.Logger) (*App, error) {
@@ -66,12 +67,16 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		RowGroupRows:  cfg.Prep.RowGroupRows,
 		RejectSamples: cfg.Prep.LogSamples,
 	}, log)
-	notifier := controlplane.New(controlplane.Config{
+	notifier, err := controlplane.New(controlplane.Config{
+		GRPCAddress: cfg.ControlPlane.GRPCAddress,
 		URL:         cfg.ControlPlane.URL,
 		Timeout:     cfg.ControlPlane.Timeout,
 		MaxAttempts: cfg.ControlPlane.MaxAttempts,
 		RetryDelay:  cfg.ControlPlane.RetryDelay,
 	})
+	if err != nil {
+		return nil, err
+	}
 	queue, err := sqstransport.New(&sqstransport.Config{
 		Region:            cfg.SQS.Region,
 		Endpoint:          cfg.SQS.Endpoint,
@@ -84,16 +89,18 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		ReconnectDelay:    cfg.SQS.ReconnectDelay,
 	}, svc, notifier, log)
 	if err != nil {
+		_ = notifier.Close()
 		return nil, err
 	}
 	httpServer := httpapp.New(cfg.HTTP.Port, func(ctx context.Context) bool {
 		return queue.Ready() && store.CheckConfiguredBuckets(ctx) == nil
 	}, log)
 
-	return &App{HTTP: httpServer, Queue: queue, log: log}, nil
+	return &App{notifier: notifier, HTTP: httpServer, Queue: queue, log: log}, nil
 }
 
 func (a *App) Run() error {
+	defer func() { _ = a.notifier.Close() }()
 	a.log.Info("starting application")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
