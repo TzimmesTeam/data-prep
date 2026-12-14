@@ -36,7 +36,7 @@ jobs:
       - name: Build and detect executable
         id: build
         env:
-          MAIN_PACKAGE: ${{ vars.MAIN_PACKAGE }}
+          MAIN_PACKAGE: ${{ vars.MAIN_PACKAGE || './cmd/prep' }}
         run: |
           go build -mod=readonly ./...
           packages=$(go list -mod=readonly -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...)

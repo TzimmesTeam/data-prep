@@ -1,6 +1,6 @@
 # data-prep
 
-Go-микросервис подготовки банковских сделок для последующего расчёта денежных потоков. Он получает стандартное S3 event notification через SQS, читает CSV или Excel (`.xlsx`/`.xlsm`) из `RAW`, преобразует и проверяет сделки, записывает Parquet в `CURATED` и `QUARANTINE`, после чего сообщает `snapshot_id` в control plane.
+Go-микросервис подготовки банковских сделок для последующего расчёта денежных потоков. Он получает стандартное S3 event notification через SQS, читает CSV или Excel (`.xlsx`/`.xlsm`) из `RAW`, преобразует и проверяет сделки, записывает Parquet в `CURATED` и `QUARANTINE`, после чего передаёт control plane идентификатор снапшота и адрес готового Parquet.
 
 Сервис не рассчитывает денежные потоки, PV или dNPV. Он не делит поставку на батчи или партиции и не ограничивает число строк: один входной файл даёт один основной Parquet-файл.
 
@@ -16,10 +16,10 @@ Go-микросервис подготовки банковских сделок
 - Предупреждение и игнорирование неизвестных колонок без остановки обработки.
 - Потоковая обработка без загрузки всей поставки в память: исходный объект читается параллельными диапазонами, `CURATED` пишется сразу в S3 multipart upload.
 - Один `CURATED` Parquet для принятых сделок и, только при наличии брака, один `QUARANTINE` Parquet с причинами отклонения.
-- HTTP callback в control plane после успешной записи результатов.
+- Уведомление Control Plane по gRPC после успешной записи результатов.
 - Повторная доставка SQS при ошибках обработки и DLQ после настроенного числа попыток.
 - Health/readiness endpoints и graceful shutdown.
-- Локальные MinIO, LocalStack SQS и control-plane stub в Docker Compose.
+- Локальные MinIO и LocalStack SQS в Docker Compose.
 
 ## Как работает сервис
 
@@ -32,7 +32,7 @@ CSV загружен в RAW
     → разбор, преобразование, defaults и валидация на всех ядрах
     → CURATED/deals.parquet (потоковый multipart upload во время разбора)
     → QUARANTINE/deals.parquet, только если есть отклонённые строки
-    → POST {"snapshot_id":"..."} в control plane
+    → NotifyPrepared в Control Plane
     → DeleteMessage
 ```
 
@@ -70,20 +70,23 @@ s3://quarantine/source=core_banking/ingest_date=2026-11-16/snapshot_id=ab12/deal
 
 Повторная обработка той же поставки использует те же ключи и перезаписывает объекты. `QUARANTINE` содержит колонки `row`, `deal_id` и `reasons`: номер строки CSV, доступный исходный ID и список причин.
 
-Частичный брак не отменяет обработку. Если все сделки отклонены, сервис всё равно создаёт корректный CURATED Parquet с нулём строк, записывает весь брак в QUARANTINE и отправляет callback.
+Частичный брак не отменяет обработку. Все принятые сделки должны иметь одну отчётную дату. Разные даты прерывают публикацию. Excel serial 60 в эпохе 1900 отклоняется. Если все сделки отклонены, сервис всё равно создаёт корректный CURATED Parquet с нулём строк, записывает весь брак в QUARANTINE и отправляет callback с `empty_snapshot=true` без подстановки даты.
 
 ### Callback
 
-```http
-POST <control_plane.url>
-Content-Type: application/json
+Задайте `control_plane.grpc_address` или `CONTROL_PLANE_GRPC_ADDRESS`.
+Клиент вызывает `zimmes.snapshots.v1.SnapshotService/NotifyPrepared` по gRPC.
+Укажите адрес вида `control-plane:9090` в доверенной сети без TLS.
+[Схема уведомления](contracts/zimmes/snapshots/v1/snapshot.proto) и Go-код
+обновляются командой `make contracts` из репозитория Infrastructure.
+Для сборки сервиса достаточно этого репозитория.
+Каждая попытка ограничена `timeout`. При Unavailable, DeadlineExceeded,
+ResourceExhausted и Internal клиент повторяет запрос в пределах `max_attempts`.
+Передаются `snapshot_id`, `prepared_uri`, дата отчёта, доступные
+`source_etag` и `source_version_id`. Для пустого снимка передаётся
+`empty_snapshot=true`. Если запрос не подтверждён, сообщение остаётся в SQS.
 
-{"snapshot_id":"ab12"}
-```
-
-Успешен любой ответ 2xx. Сетевые ошибки и 5xx повторяются внутри client согласно конфигурации. Если callback не выполнен, SQS-сообщение не удаляется.
-
-Доставка имеет семантику at-least-once: callback может повториться, например при остановке между успешным POST и `DeleteMessage`. Control plane должен дедуплицировать уведомления по `snapshot_id`.
+Доставка имеет семантику at-least-once: callback может повториться, например при остановке между успешным уведомлением и `DeleteMessage`. Control plane должен дедуплицировать уведомления по `snapshot_id`.
 
 ## CSV и преобразования
 
@@ -114,7 +117,7 @@ Content-Type: application/json
 
 Остальные известные колонки можно опускать: они считаются пустыми. Порядок колонок произвольный. Дубликат известной колонки или отсутствие обязательной колонки — ошибка всего файла. Неизвестная колонка вызывает `WARN`, игнорируется и не мешает обработке.
 
-У каждой принятой сделки восемь минимальных полей непустые. Пустой `currency_id` преобразуется в `NULL`; непустой код должен быть известным ISO 4217 кодом. Нулевой и отрицательный `current_principal_amt` допустимы.
+У каждой принятой сделки восемь минимальных полей непустые. Пустой `currency_id` преобразуется в `NULL`; непустой код должен быть известным ISO 4217 кодом. Отрицательный остаток допустим. Нулевой остаток, погашение не позже отчётной даты и неподдерживаемые коды 4–6 отправляются в карантин.
 
 ### Скалярные значения
 
@@ -193,7 +196,7 @@ docker compose up --build -d
 - readiness: `http://localhost:8080/health/ready`;
 - MinIO Console: `http://localhost:9001` (`minioadmin` / `minioadmin`);
 - LocalStack SQS endpoint: `http://localhost:4566`;
-- control-plane stub: порт `8081`.
+- внешний сервер Control Plane по адресу `host.docker.internal:9090` или `CONTROL_PLANE_GRPC_ADDRESS`. Для полного стенда используйте `make up` из Infrastructure.
 
 Credentials предназначены только для локального запуска.
 
@@ -213,13 +216,8 @@ Credentials предназначены только для локального 
 
 ### 2. Проверить callback
 
-В Docker Desktop откройте проект **data-prep**, затем контейнер **control-plane-stub** и вкладку **Logs**. Найдите POST на `/snapshots/prepared` с телом:
-
-```json
-{"snapshot_id":"ab12"}
-```
-
-В логах контейнера **data-prep** должно быть сообщение `delivery completed` со значениями `deals_in=55`, `deals_ok=55`, `deals_rejected=0`. Для сделки 43 допускается ожидаемый `WARN` о сценарии «всё в конце срока».
+В стенде Infrastructure запросите `GET http://127.0.0.1:18081/v1/runs?snapshot_id=<id>`.
+Проверьте `prepared_uri` и состояние запуска.
 
 ### 3. Проверить Parquet через MinIO Console
 
@@ -280,14 +278,14 @@ docker compose down -v
 
 ## Конфигурация
 
-Локальные параметры находятся в `config/local.yml`: S3 endpoints и три bucket’а, SQS queue/polling/visibility, callback URL/timeouts/retries и HTTP server. Для других окружений инфраструктура создаёт bucket’ы, queue, DLQ и bucket notification заранее.
+Локальные параметры находятся в `config/local.yml`: S3 endpoints и три bucket’а, SQS queue/polling/visibility, адрес gRPC, таймауты и повторы и HTTP server. Для других окружений инфраструктура создаёт bucket’ы, queue, DLQ и bucket notification заранее.
 
 Настройки и credentials можно переопределить переменными окружения:
 
 - `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`;
 - `S3_RAW_BUCKET`, `S3_CURATED_BUCKET`, `S3_QUARANTINE_BUCKET`;
 - `SQS_QUEUE_URL`, `SQS_ACCESS_KEY_ID`, `SQS_SECRET_ACCESS_KEY`;
-- `CONTROL_PLANE_URL`;
+- `CONTROL_PLANE_GRPC_ADDRESS`;
 - `CONFIG_PATH` — путь к YAML-конфигурации.
 
 Секция `prep` настраивает обработку; отсутствующие значения берут значения по умолчанию:
@@ -295,7 +293,8 @@ docker compose down -v
 | Параметр | По умолчанию | Назначение |
 |---|---|---|
 | `workers` | `0` (= `GOMAXPROCS`) | число параллельных воркеров, env `PREP_WORKERS` |
-| `chunk_size_mb` | `4` | размер чанка CSV; один чанк — один row group |
+| `chunk_size_mb` | `4` | размер чанка CSV |
+| `row_group_rows` | `0` | максимум строк в row group, env `PREP_ROW_GROUP_ROWS`. При нуле один непустой пакет парсера образует один row group |
 | `compression` | `none` | сжатие Parquet: `none` (без сжатия, как в v0.1.0) или `zstd` |
 | `download_part_size_mb` / `download_concurrency` | `8` / `8` | параллельное чтение исходного объекта |
 | `upload_part_size_mb` / `upload_concurrency` | `16` / `4` | multipart upload `CURATED`, часть не меньше 5 МБ |

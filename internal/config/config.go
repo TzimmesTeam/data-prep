@@ -4,8 +4,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
@@ -24,7 +24,8 @@ type Config struct {
 type Prep struct {
 	Workers int `yaml:"workers" env:"PREP_WORKERS"`
 
-	ChunkSizeMB int `yaml:"chunk_size_mb" env-default:"4"`
+	ChunkSizeMB  int   `yaml:"chunk_size_mb" env-default:"4"`
+	RowGroupRows int64 `yaml:"row_group_rows" env:"PREP_ROW_GROUP_ROWS"`
 
 	Compression         string `yaml:"compression" env-default:"none"`
 	DownloadPartSizeMB  int    `yaml:"download_part_size_mb" env-default:"8"`
@@ -62,7 +63,7 @@ type SQS struct {
 }
 
 type ControlPlane struct {
-	URL         string        `yaml:"url" env:"CONTROL_PLANE_URL"`
+	GRPCAddress string        `yaml:"grpc_address" env:"CONTROL_PLANE_GRPC_ADDRESS"`
 	Timeout     time.Duration `yaml:"timeout"`
 	MaxAttempts int           `yaml:"max_attempts"`
 	RetryDelay  time.Duration `yaml:"retry_delay"`
@@ -132,8 +133,8 @@ func (c *Config) validateSQS() error {
 }
 
 func (c *Config) validateControlPlane() error {
-	if _, err := url.ParseRequestURI(c.ControlPlane.URL); err != nil {
-		return fmt.Errorf("invalid control plane URL: %w", err)
+	if strings.TrimSpace(c.ControlPlane.GRPCAddress) == "" {
+		return fmt.Errorf("control plane gRPC address is required")
 	}
 	if c.ControlPlane.Timeout <= 0 || c.ControlPlane.MaxAttempts <= 0 || c.ControlPlane.RetryDelay <= 0 {
 		return fmt.Errorf("invalid control plane client config")
@@ -143,7 +144,7 @@ func (c *Config) validateControlPlane() error {
 
 func (c *Config) validatePrep() error {
 	p := c.Prep
-	if p.Workers < 0 || p.ChunkSizeMB < 0 || p.DownloadPartSizeMB < 0 || p.DownloadConcurrency < 0 ||
+	if p.Workers < 0 || p.ChunkSizeMB < 0 || p.RowGroupRows < 0 || p.DownloadPartSizeMB < 0 || p.DownloadConcurrency < 0 ||
 		p.UploadConcurrency < 0 || p.LogSamples < 0 {
 		return fmt.Errorf("prep settings must not be negative")
 	}

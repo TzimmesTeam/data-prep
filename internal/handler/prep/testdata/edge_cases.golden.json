@@ -1031,59 +1031,6 @@
    "SubRepricingRuleFirstEventFlg": null,
    "IndicatorLagCd": null,
    "SubIndicatorLagCd": null
-  },
-  {
-   "ReportDt": 1661904000,
-   "Discriminator": 1,
-   "DealID": 50,
-   "CurrencyID": 643,
-   "StartPrincipalAmt": 5,
-   "CurrentPrincipalAmt": 0,
-   "DealDt": 1661904000,
-   "MaturityDt": 2538864000,
-   "RateTypeCd": 1,
-   "InterestRate": 0.075,
-   "BaseIndicatorRate": null,
-   "BaseIndicator": null,
-   "InterestPaymentRuleStartDt": null,
-   "InterestPaymentRulePeriodCd": null,
-   "InterestPaymentRuleDayNum": null,
-   "DayConventionCd": 1,
-   "RegularPaymentRuleStartDt": 1592784000,
-   "RegularPaymentRulePeriodCd": 1,
-   "RegularPaymentRuleDayNum": 22,
-   "RepricingRuleStartDt": null,
-   "RepricingRulePeriodCd": null,
-   "RepricingRuleDayNum": null,
-   "AccruedInterest": -1,
-   "Product": null,
-   "BehaviorModelCd": "PREPAYMENT_CONSUMER",
-   "InterestPayment": [],
-   "PrincipalPaymentDates": [],
-   "PrincipalPaymentAmounts": [],
-   "RepricingDtSchedule": [],
-   "RepricingDtRateScheduleDates": [],
-   "RepricingDtRateScheduleRates": [],
-   "RepricingDtRateScheduleFixedDates": [],
-   "RepricingDtRateScheduleFixedRates": [],
-   "CapLimitInterestRate": null,
-   "FloorLimitInterestRate": null,
-   "SubRateTypeCd": null,
-   "SubInterestRate": null,
-   "SubFloatIndicator": null,
-   "SubPaymentRulePeriodCd": null,
-   "SubPaymentRuleDayNum": null,
-   "SubPaymentRuleStartDt": null,
-   "SubRepricingRuleStartDt": null,
-   "SubRepricingRulePeriodCd": null,
-   "SubRepricingRuleDayNum": null,
-   "SubCapLimitInterestRate": null,
-   "SubFloorLimitInterestRate": null,
-   "SubCoeffIndex": null,
-   "DealReportDt": 1661904000,
-   "SubRepricingRuleFirstEventFlg": null,
-   "IndicatorLagCd": null,
-   "SubIndicatorLagCd": null
   }
  ],
  "Rejected": [
@@ -1298,6 +1245,13 @@
    "Row": 49,
    "Reasons": [
     "wrong number of fields: record on line 51: wrong number of fields"
+   ]
+  },
+  {
+   "DealID": "50",
+   "Row": 51,
+   "Reasons": [
+    "current_principal_amt zero balance produces no cashflows"
    ]
   }
  ]

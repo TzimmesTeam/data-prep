@@ -121,7 +121,9 @@ func excelSerialUnix(serial float64, date1904 bool) (int64, bool) {
 	switch {
 	case date1904:
 		days += excel1904Offset
-	case days < 61:
+	case days == 60:
+		return 0, false // Excel's fictional 1900-02-29
+	case days < 60:
 
 		days++
 	}
