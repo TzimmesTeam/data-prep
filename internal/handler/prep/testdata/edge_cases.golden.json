@@ -1117,6 +1117,7 @@
    "DealID": "7",
    "Row": 8,
    "Reasons": [
+    "regular_payment_rule_start_dttm must not be after maturity_dttm",
     "maturity_dttm must be after deal_dttm"
    ]
   },
