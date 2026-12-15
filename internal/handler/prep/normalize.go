@@ -11,6 +11,9 @@ func decodeDeal(d *rowDecoder, deal *models.Deal) []string {
 
 func parseDeal(d *rowDecoder, deal *models.Deal) {
 	*deal = models.Deal{
+		ValueDt:                       d.timestamp(fValueDttm),
+		RepricingRuleFirstEventFlg:    d.int32(fRepricingRuleFirstEventFlg),
+		SourcePrincipalPayment:        d.string(fPrincipalPayment),
 		ReportDt:                      d.timestamp(fReportDttm),
 		Discriminator:                 d.enum(fDiscriminator, discriminatorCodes),
 		DealID:                        d.int64(fDealID),

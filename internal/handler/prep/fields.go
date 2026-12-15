@@ -51,6 +51,8 @@ const (
 	fSubRepricingRuleFirstEventFlg
 	fIndicatorLagCd
 	fSubIndicatorLagCd
+	fValueDttm
+	fRepricingRuleFirstEventFlg
 	numFields
 )
 
@@ -68,7 +70,7 @@ var knownHeaders = [numFields]string{
 	"sub_payment_rule_start_dttm", "sub_repricing_rule_start_dttm", "sub_repricing_rule_period_cd",
 	"sub_repricing_rule_day_num", "sub_cap_limit_interest_rate", "sub_floor_limit_interest_rate",
 	"sub_coeff_index", "deal_report_dttm", "sub_repricing_rule_first_event_flg", "indicator_lag_cd",
-	"sub_indicator_lag_cd",
+	"sub_indicator_lag_cd", "value_dttm", "repricing_rule_first_event_flg",
 }
 
 var requiredFields = [...]field{

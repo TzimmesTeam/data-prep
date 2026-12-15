@@ -1,6 +1,10 @@
 package models
 
 type Deal struct {
+	SourceRow                         int64     `parquet:"source_row"`
+	ValueDt                           *int64    `parquet:"value_dttm,optional"`
+	RepricingRuleFirstEventFlg        *int32    `parquet:"repricing_rule_first_event_flg,optional"`
+	SourcePrincipalPayment            *string   `parquet:"source_principal_payment,optional"`
 	ReportDt                          *int64    `parquet:"report_dttm,optional"`
 	Discriminator                     *int32    `parquet:"discriminator,optional"`
 	DealID                            *int64    `parquet:"deal_id,optional"`

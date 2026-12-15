@@ -11,7 +11,8 @@ import (
 )
 
 type batch struct {
-	seq int
+	seq    int
+	offset int
 
 	data []byte
 	buf  *[]byte
@@ -22,6 +23,13 @@ type batch struct {
 }
 
 func (b *batch) isRows() bool { return b.rows != nil }
+
+func (b *batch) rowOf(record int) int64 {
+	if b.isRows() {
+		return int64(b.rowNumbers[record])
+	}
+	return int64(b.offset + record + 1)
+}
 
 type validRow struct {
 	record int
@@ -148,7 +156,18 @@ func (pl *pipeline) run(produce func(emit func(*batch) error) error) (Summary, e
 	}
 
 	seq := 0
+	offset := 1
 	errs[workers] = produce(func(b *batch) error {
+		if !b.isRows() {
+			b.offset = offset
+			for data := b.data; len(data) > 0; {
+				var line []byte
+				line, data = nextLine(data)
+				if len(line) > 0 {
+					offset++
+				}
+			}
+		}
 		b.seq = seq
 		seq++
 		select {
@@ -169,6 +188,7 @@ func (pl *pipeline) run(produce func(emit func(*batch) error) error) (Summary, e
 		return pl.summary, err
 	}
 	pl.summary.Warnings = pl.state.warned
+	pl.summary.Received = pl.state.records
 	return pl.summary, nil
 }
 
@@ -281,7 +301,7 @@ func (w *worker) processRows(b *batch, res *batchResult, skip map[int]struct{}) 
 			}
 			continue
 		}
-		if err := w.record(i, res); err != nil {
+		if err := w.record(i, b.rowOf(i), res); err != nil {
 			return err
 		}
 	}
@@ -291,8 +311,9 @@ func (w *worker) processRows(b *batch, res *batchResult, skip map[int]struct{}) 
 	return nil
 }
 
-func (w *worker) record(record int, res *batchResult) error {
+func (w *worker) record(record int, sourceRow int64, res *batchResult) error {
 	warnings := decodeDeal(&w.dec, &w.deal)
+	w.deal.SourceRow = sourceRow
 	if res != nil && len(warnings) > 0 {
 		res.addWarnings(record, w.dec.raw(fDealID), warnings)
 	}
@@ -324,10 +345,7 @@ func (r *batchResult) addWarnings(record int, dealID string, warnings []string) 
 
 func (pl *pipeline) settleBatch(b *batch, res *batchResult) ([]models.RejectedDeal, map[int]struct{}) {
 	st := &pl.state
-	rowOf := func(record int) int64 { return int64(st.records + record + 1) }
-	if b.isRows() {
-		rowOf = func(record int) int64 { return int64(b.rowNumbers[record]) }
-	}
+	rowOf := b.rowOf
 
 	rejected := make([]models.RejectedDeal, 0, len(res.rejected))
 	for _, r := range res.rejected {

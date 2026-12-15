@@ -256,6 +256,7 @@ func TestXLSXDealsMatchCSV(t *testing.T) {
 	normalizeLists(xlsx.Deals)
 	for _, d := range xlsx.Deals {
 		want := []models.Deal{csvDeals[*d.DealID]}
+		want[0].SourceRow = d.SourceRow
 		normalizeLists(want)
 		if !reflect.DeepEqual(d, want[0]) {
 			t.Fatalf("deal %d differs:\n got %s\nwant %s", *d.DealID, dump(d), dump(want[0]))
