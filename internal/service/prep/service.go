@@ -143,6 +143,8 @@ func (r *prepRun) execute(ctx context.Context, sequential bool) (models.Stats, p
 		return models.Stats{}, prepparser.Summary{}, err
 	}
 	defer sink.cleanup()
+	sink.dealsWriter.SetKeyValueMetadata("source_revision", r.source.Revision)
+	sink.rejectsWriter.SetKeyValueMetadata("source_revision", r.source.Revision)
 
 	summary, err := s.parser.Parse(ctx, prepparser.Input{
 		Body:       body,
@@ -151,6 +153,11 @@ func (r *prepRun) execute(ctx context.Context, sequential bool) (models.Stats, p
 		Sequential: sequential,
 	}, sink)
 	if err == nil {
+		if summary.Received != sink.stats.DealsOK+sink.stats.DealsRejected {
+			err = fmt.Errorf("unreconciled input: received %d, accepted %d, rejected %d", summary.Received, sink.stats.DealsOK, sink.stats.DealsRejected)
+			upload.abort(err)
+			return sink.stats, summary, err
+		}
 		r.reportDate = sink.reportDate
 		err = r.finishCurated(sink, output, upload)
 	} else {

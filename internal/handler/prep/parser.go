@@ -65,6 +65,7 @@ type Input struct {
 }
 
 type Summary struct {
+	Received int
 	Warnings int
 }
 

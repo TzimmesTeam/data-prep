@@ -151,7 +151,6 @@ func (p *Parser) parseCSV(ctx context.Context, in Input, sink Sink) (Summary, er
 		return Summary{}, err
 	}
 	pl := p.newPipeline(ctx, &lay, decodeOptions{}, in.SizeHint, sink)
-	pl.state.records = 1
 	pl.state.lines = header.lines
 	pl.release = c.release
 	return pl.run(func(emit func(*batch) error) error {
@@ -197,7 +196,7 @@ func (w *worker) processLines(b *batch, res *batchResult, skip map[int]struct{})
 			res.rejectFieldCount(record, line, w.dec.raw(fDealID))
 			continue
 		}
-		if err := w.record(record, res); err != nil {
+		if err := w.record(record, b.rowOf(record), res); err != nil {
 			return err
 		}
 	}
