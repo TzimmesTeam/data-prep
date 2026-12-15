@@ -67,9 +67,6 @@ func parseDeal(d *rowDecoder, deal *models.Deal) {
 		deal.CurrentPeriodBase = d.float64(fCurrentPeriodBase)
 		deal.CoeffIndex = d.float64(fCoeffIndex)
 		deal.Capitalization = d.int32(fCapitalization)
-		if flag := deal.Capitalization; flag != nil && *flag != 0 && *flag != 1 {
-			d.add(fCapitalization, "must be 0 or 1")
-		}
 	}
 	deal.PrepaymentDates, deal.PrepaymentFractions = d.datedNumbers(fPrepaymentSchedule)
 	for i, date := range deal.PrepaymentDates {
@@ -85,12 +82,14 @@ func parseDeal(d *rowDecoder, deal *models.Deal) {
 }
 
 func normalizeDeal(deal *models.Deal, d *rowDecoder) []string {
+	validateConstraints(deal, d)
 	normalizeCommon(deal, d)
 	warnings := normalizeDiscriminator(deal, d)
 	normalizeRateType(deal, d)
 	normalizeSubsidy(deal, d)
 	normalizeRepricingRules(deal, d)
 	normalizeCalendars(deal, &d.arena)
+	validateCalendars(deal, d)
 	validateMaturity(deal, d)
 	return warnings
 }
