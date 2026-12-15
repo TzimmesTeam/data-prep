@@ -13,8 +13,9 @@ import (
 )
 
 type decodeOptions struct {
-	excel    bool
-	date1904 bool
+	maiSource string
+	excel     bool
+	date1904  bool
 }
 
 type rowDecoder struct {

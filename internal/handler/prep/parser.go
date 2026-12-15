@@ -27,7 +27,8 @@ type BatchSink interface {
 }
 
 type Options struct {
-	Workers int
+	MAIProfileSource string
+	Workers          int
 
 	ChunkSize int
 

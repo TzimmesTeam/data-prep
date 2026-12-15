@@ -117,6 +117,7 @@ type pipeline struct {
 const estimatedRowBytes = 200
 
 func (p *Parser) newPipeline(ctx context.Context, lay *layout, opts decodeOptions, sizeHint int64, sink Sink) *pipeline {
+	opts.maiSource = p.opts.MAIProfileSource
 	ctx, cancel := context.WithCancel(ctx)
 	capacity := 1024
 	if sizeHint > 0 {

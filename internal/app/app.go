@@ -48,9 +48,10 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 	}
 
 	parser := prephandler.NewParser(log, prephandler.Options{
-		Workers:     cfg.Prep.Workers,
-		ChunkSize:   cfg.Prep.ChunkSizeMB << 20,
-		WarnSamples: cfg.Prep.LogSamples,
+		MAIProfileSource: cfg.Prep.MAIProfileSource,
+		Workers:          cfg.Prep.Workers,
+		ChunkSize:        cfg.Prep.ChunkSizeMB << 20,
+		WarnSamples:      cfg.Prep.LogSamples,
 	})
 	log.Info("prep configured",
 		"workers", parser.Workers(),

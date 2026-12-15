@@ -1,6 +1,14 @@
 package models
 
 type Deal struct {
+	MAIAccount                        *string   `parquet:"mai_account_cd,optional"`
+	PrepaymentDates                   []int64   `parquet:"prepayment_dates"`
+	PrepaymentFractions               []float64 `parquet:"prepayment_fractions"`
+	MAIProfile                        *int32    `parquet:"mai_profile,optional"`
+	CurrentPeriodRate                 *float64  `parquet:"current_period_interest_rate,optional"`
+	CurrentPeriodBase                 *float64  `parquet:"current_period_base_indicator_rate,optional"`
+	CoeffIndex                        *float64  `parquet:"coeff_index,optional"`
+	Capitalization                    *int32    `parquet:"capitalization_flg,optional"`
 	SourceRow                         int64     `parquet:"source_row"`
 	ValueDt                           *int64    `parquet:"value_dttm,optional"`
 	RepricingRuleFirstEventFlg        *int32    `parquet:"repricing_rule_first_event_flg,optional"`
