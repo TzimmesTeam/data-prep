@@ -115,6 +115,18 @@ func normalizeCommon(deal *models.Deal, d *rowDecoder) {
 
 const rgmNoRuleWarning = "RGM has no regular or interest payment rule; all payments are due at maturity"
 
+func isMAISinglePayment(deal *models.Deal) bool {
+	return deal.MAIProfile != nil &&
+		deal.RegularPaymentRulePeriodCd == nil &&
+		deal.RegularPaymentRuleStartDt == nil &&
+		deal.RegularPaymentRuleDayNum == nil &&
+		deal.InterestPaymentRulePeriodCd == nil &&
+		deal.InterestPaymentRuleStartDt == nil &&
+		deal.InterestPaymentRuleDayNum == nil &&
+		len(deal.InterestPayment) == 0 &&
+		len(deal.PrincipalPaymentDates) == 0
+}
+
 func normalizeDiscriminator(deal *models.Deal, d *rowDecoder) []string {
 	if deal.Discriminator == nil {
 		return nil
@@ -123,7 +135,7 @@ func normalizeDiscriminator(deal *models.Deal, d *rowDecoder) []string {
 	switch *deal.Discriminator {
 	case 1:
 		// The MAI export also uses ANN for single payments without a schedule.
-		if deal.MAIProfile != nil && deal.RegularPaymentRulePeriodCd == nil && deal.RegularPaymentRuleStartDt == nil && deal.RegularPaymentRuleDayNum == nil && deal.InterestPaymentRulePeriodCd == nil && deal.InterestPaymentRuleStartDt == nil && deal.InterestPaymentRuleDayNum == nil && len(deal.InterestPayment) == 0 && len(deal.PrincipalPaymentDates) == 0 {
+		if isMAISinglePayment(deal) {
 			deal.RegularPaymentRulePeriodCd = d.arena.i32.one(0)
 		}
 		requireCalendar(deal.RegularPaymentRuleStartDt, deal.RegularPaymentRulePeriodCd, "regular_payment_rule", d)
