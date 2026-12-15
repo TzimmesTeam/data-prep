@@ -22,7 +22,8 @@ type Config struct {
 }
 
 type Prep struct {
-	Workers int `yaml:"workers" env:"PREP_WORKERS"`
+	MAIProfileSource string `yaml:"mai_profile_source" env:"PREP_MAI_SOURCE_CD"`
+	Workers          int    `yaml:"workers" env:"PREP_WORKERS"`
 
 	ChunkSizeMB  int   `yaml:"chunk_size_mb" env-default:"4"`
 	RowGroupRows int64 `yaml:"row_group_rows" env:"PREP_ROW_GROUP_ROWS"`

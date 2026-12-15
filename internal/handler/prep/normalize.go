@@ -60,6 +60,24 @@ func parseDeal(d *rowDecoder, deal *models.Deal) {
 		SubIndicatorLagCd:             d.lag(fSubIndicatorLagCd),
 	}
 
+	if d.opts.maiSource != "" && d.raw(fSourceCd) == d.opts.maiSource {
+		deal.MAIAccount = d.string(fAccountCd)
+		deal.MAIProfile = d.arena.i32.one(1)
+		deal.CurrentPeriodRate = d.float64(fCurrentPeriodRate)
+		deal.CurrentPeriodBase = d.float64(fCurrentPeriodBase)
+		deal.CoeffIndex = d.float64(fCoeffIndex)
+		deal.Capitalization = d.int32(fCapitalization)
+		if flag := deal.Capitalization; flag != nil && *flag != 0 && *flag != 1 {
+			d.add(fCapitalization, "must be 0 or 1")
+		}
+	}
+	deal.PrepaymentDates, deal.PrepaymentFractions = d.datedNumbers(fPrepaymentSchedule)
+	for i, date := range deal.PrepaymentDates {
+		rate := deal.PrepaymentFractions[i]
+		if !(rate > 0 && rate <= 1) || (deal.ReportDt != nil && date <= *deal.ReportDt) || (deal.DealDt != nil && date <= *deal.DealDt) || (deal.MaturityDt != nil && date >= *deal.MaturityDt) {
+			d.add(fPrepaymentSchedule, "expected fraction in (0,1] after report and start, before maturity")
+		}
+	}
 	deal.PrincipalPaymentDates, deal.PrincipalPaymentAmounts = d.datedNumbers(fPrincipalPayment)
 	deal.RepricingDtSchedule = d.dates(fRepricingDttmSchedule)
 	deal.RepricingDtRateScheduleDates, deal.RepricingDtRateScheduleRates = d.datedNumbers(fRepricingDttmRateSchedule)
@@ -97,6 +115,18 @@ func normalizeCommon(deal *models.Deal, d *rowDecoder) {
 
 const rgmNoRuleWarning = "RGM has no regular or interest payment rule; all payments are due at maturity"
 
+func isMAISinglePayment(deal *models.Deal) bool {
+	return deal.MAIProfile != nil &&
+		deal.RegularPaymentRulePeriodCd == nil &&
+		deal.RegularPaymentRuleStartDt == nil &&
+		deal.RegularPaymentRuleDayNum == nil &&
+		deal.InterestPaymentRulePeriodCd == nil &&
+		deal.InterestPaymentRuleStartDt == nil &&
+		deal.InterestPaymentRuleDayNum == nil &&
+		len(deal.InterestPayment) == 0 &&
+		len(deal.PrincipalPaymentDates) == 0
+}
+
 func normalizeDiscriminator(deal *models.Deal, d *rowDecoder) []string {
 	if deal.Discriminator == nil {
 		return nil
@@ -104,6 +134,10 @@ func normalizeDiscriminator(deal *models.Deal, d *rowDecoder) []string {
 	var warnings []string
 	switch *deal.Discriminator {
 	case 1:
+		// The MAI export also uses ANN for single payments without a schedule.
+		if isMAISinglePayment(deal) {
+			deal.RegularPaymentRulePeriodCd = d.arena.i32.one(0)
+		}
 		requireCalendar(deal.RegularPaymentRuleStartDt, deal.RegularPaymentRulePeriodCd, "regular_payment_rule", d)
 		clearInterestRule(deal)
 	case 2:
