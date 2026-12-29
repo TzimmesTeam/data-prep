@@ -32,7 +32,7 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
         run: echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v7.4.0
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
@@ -48,7 +48,7 @@ jobs:
           sbom: false
       - name: Build auxiliary image
         if: matrix.arch == 'amd64'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/event-bridge/Dockerfile
